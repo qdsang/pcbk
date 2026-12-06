@@ -24,7 +24,7 @@ pcbk 只做这三件事，把渲染、拖拽、布线器全部砍掉。**它不�
 | MCP 工具 schema | 2597 字节 / 约 721 token，4 个工具 |
 | 样板板构建 | 8 器件 / 26 焊盘 / 8 网络，8068 字节，1.33 ms |
 | 确定性 | 同输入两次构建 sha256 完全一致（`4d1bceb1035969b0…`） |
-| 单元测试 | 28 项全部通过 |
+| 单元测试 | 33 项全部通过 |
 | 第三方解析 | kiutils 独立读取成功，网络连接 8/8 与网表一致 |
 | 官方验证 | KiCad 8.0.9 `kicad-cli pcb drc`：**0 违规**（含库注册后、含丝印压铜检查），只剩 16 条未布线 |
 | 数值对账 | 0.1mm 间距用例：pcbk `0.100` / KiCad `0.1000`，对象与数值完全一致 |
@@ -151,6 +151,24 @@ net GND U1.4 C1.2 J1.2
 
 **限制**：丝印不避让器件本体（只保证不压焊盘），位号密集时会与元件轮廓重叠；板框圆角 `corner_r` 仍未接通。
 
+## 装配文件
+
+```bash
+./target/release/pcbk bom board.kicad_pcb -o bom.csv
+./target/release/pcbk pos board.kicad_pcb -o positions.csv
+```
+
+BOM 按 (值, 封装, 面) 分组，同一行里多个位号用空格分隔，行按首位号排序——两次生成结果一致，可以进版本库做 diff。
+
+坐标文件对齐 `kicad-cli pcb export pos` 的格式：字段加引号、封装名去掉库前缀、6 位小数、`PosY` 取负（Gerber 的 Y 向上，板子的 Y 向下）。实测与官方导出**逐字节相同**：
+
+```
+Ref,Val,Package,PosX,PosY,Rot,Side
+"C1","100nF","Chip_0603",6.725000,-6.032000,0.000000,top
+```
+
+选 CSV 不是偷懒：板厂收 Gerber 就一定收 CSV；换成 xlsx 或自定义 XML，导入环节就从五分钟变成一张工单，而且 Agent 没法 diff 一个电子表格。
+
 ## 架构
 
 ```
@@ -163,6 +181,7 @@ src/viz.rs       L2  SVG 目检渲染
 src/gerber.rs    L3  Gerber (RS-274X) + Excellon 钻孔
 src/lib_export.rs L3 .kicad_mod + fp-lib-table 导出
 src/mcp.rs       L4  MCP 工具面 + stdio server
+src/manufacturing.rs  L3  BOM / 坐标文件
 src/outline.rs   L3  板框几何（直线 + 圆角弧），板文件与 Gerber 共用
 ```
 
@@ -176,6 +195,10 @@ src/outline.rs   L3  板框几何（直线 + 圆角弧），板文件与 Gerber 
 | `ANNULAR_RING` | 0.13 mm | 通孔环宽 |
 | `MIN_DRILL` | 0.20 mm | 最小钻孔 |
 | `EDGE_MISSING` | — | 找不到 Edge.Cuts |
+| `DUPLICATE_REF` | — | 两个器件同位号（error） |
+| `SILK_OVER_PAD` | — | 位号笔画压到焊盘（warn） |
+
+后两条是自己实现的，不依赖 KiCad：重复位号会同时毁掉 BOM、坐标文件和丝印，而丝印压焊盘是贴片厂最容易看错的返工点。位号放置本来就会找空位（上→下→左→右），`SILK_OVER_PAD` 的作用是**证明**这件事而不是假设——板子真的挤满时会明确报出来，而不是静默重叠。
 
 圆焊盘用精确圆距，矩形/圆角矩形用轴对齐包围盒——对矩形精确，对圆角略保守，**只会多报不会漏报**。
 

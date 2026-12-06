@@ -170,5 +170,20 @@ sys.exit(0 if init=='pcbk' and len(tools)==4 else 1)
 " || fail=1
 
 echo
+echo "=== Case F: assembly files vs official exporter ==="
+$BIN pos "$OUT/clean.kicad_pcb" -o "$OUT/clean-pos.csv" >/dev/null
+kicad-cli pcb export pos --output "$OUT/clean-pos-kicad.csv" --format csv --units mm --use-drill-file-origin "$OUT/clean.kicad_pcb" >/dev/null 2>&1
+if diff -q "$OUT/clean-pos.csv" "$OUT/clean-pos-kicad.csv" >/dev/null; then
+  rows=$(( $(wc -l < "$OUT/clean-pos.csv") - 1 ))
+  echo "  position  $rows rows  byte-identical to kicad-cli"
+else
+  echo "  position  DIFF"
+  diff "$OUT/clean-pos.csv" "$OUT/clean-pos-kicad.csv" | head -6
+  fail=1
+fi
+$BIN bom "$OUT/clean.kicad_pcb" -o "$OUT/clean-bom.csv" >/dev/null
+echo "  bom       $(( $(wc -l < "$OUT/clean-bom.csv") - 1 )) grouped lines"
+
+echo
 if [ "$fail" -eq 0 ]; then echo "ALL CHECKS PASSED"; else echo "SOME CHECKS FAILED"; fi
 exit $fail

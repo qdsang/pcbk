@@ -10,6 +10,7 @@ mod drc;
 mod footprint;
 mod gerber;
 mod lib_export;
+mod manufacturing;
 mod mcp;
 mod model;
 mod outline;
@@ -72,6 +73,8 @@ fn main() -> ExitCode {
         "svg" => cmd_svg(&args),
         "lib" => cmd_lib(&args),
         "gerber" => cmd_gerber(&args),
+        "bom" => cmd_bom(&args),
+        "pos" => cmd_pos(&args),
         "mcp-schema" => {
             println!("{}", mcp::tools_json());
             ExitCode::SUCCESS
@@ -462,5 +465,60 @@ fn cmd_gerber(args: &[String]) -> ExitCode {
         "exported 7 gerber layers + drill to {}  ({} bytes)",
         dir, total
     );
+    ExitCode::SUCCESS
+}
+
+fn load_board(path: &str) -> Result<board::PlacedBoard, String> {
+    let src = fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+    board::parse_board(&src).map_err(|e| format!("parse failed: {e}"))
+}
+
+fn cmd_bom(args: &[String]) -> ExitCode {
+    let Some(input) = args.get(1).filter(|a| !a.starts_with('-')) else {
+        eprintln!("bom: missing <file.kicad_pcb>");
+        return ExitCode::from(2);
+    };
+    let Some(out) = arg_value(args, "-o") else {
+        eprintln!("bom: missing -o <bom.csv>");
+        return ExitCode::from(2);
+    };
+    let b = match load_board(input) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("bom: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let csv = manufacturing::bom_csv(&b);
+    if let Err(e) = fs::write(&out, &csv) {
+        eprintln!("bom: cannot write {}: {}", out, e);
+        return ExitCode::FAILURE;
+    }
+    println!("bom: {} lines -> {}", csv.lines().count() - 1, out);
+    ExitCode::SUCCESS
+}
+
+fn cmd_pos(args: &[String]) -> ExitCode {
+    let Some(input) = args.get(1).filter(|a| !a.starts_with('-')) else {
+        eprintln!("pos: missing <file.kicad_pcb>");
+        return ExitCode::from(2);
+    };
+    let Some(out) = arg_value(args, "-o") else {
+        eprintln!("pos: missing -o <positions.csv>");
+        return ExitCode::from(2);
+    };
+    let b = match load_board(input) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("pos: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let csv = manufacturing::position_csv(&b);
+    if let Err(e) = fs::write(&out, &csv) {
+        eprintln!("pos: cannot write {}: {}", out, e);
+        return ExitCode::FAILURE;
+    }
+    println!("pos: {} placements -> {}", csv.lines().count() - 1, out);
     ExitCode::SUCCESS
 }

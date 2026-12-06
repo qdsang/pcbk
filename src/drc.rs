@@ -252,6 +252,71 @@ pub fn run(b: &PlacedBoard, rules: &Rules) -> DrcReport {
         }
     }
 
+    // R5: duplicate reference designators. The netlist parser rejects a pin on
+    // two nets, but says nothing about two parts sharing one ref — and a
+    // duplicated ref silently breaks the assembly file, the BOM and the
+    // silkscreen at once.
+    let mut seen: Vec<&str> = Vec::new();
+    for fp in &b.footprints {
+        if seen.contains(&fp.reference.as_str()) {
+            v.push(Violation {
+                rule: "DUPLICATE_REF",
+                severity: Severity::Error,
+                where_: fp.reference.clone(),
+                measured: 2.0,
+                required: 1.0,
+                message: format!("reference {} appears more than once", fp.reference),
+            });
+        } else {
+            seen.push(&fp.reference);
+        }
+    }
+
+    // R6: reference designator ink landing on a pad. Placement already tries to
+    // avoid this; the rule exists so the guarantee is checked rather than
+    // assumed, and so a board that ran out of space says so out loud.
+    const CAP: f64 = 1.0;
+    for fp in &b.footprints {
+        if fp.reference.is_empty() {
+            continue;
+        }
+        let (tx, ty) =
+            crate::gerber::reference_anchor(fp, &b.footprints, CAP, &b.board);
+        let strokes = crate::silk_font::strokes(&fp.reference, tx, ty, CAP);
+        let mut reported = false;
+        for other in &b.footprints {
+            if reported {
+                break;
+            }
+            for pad in &other.pads {
+                let (px0, py0, px1, py1) = (
+                    pad.x - pad.w / 2.0,
+                    pad.y - pad.h / 2.0,
+                    pad.x + pad.w / 2.0,
+                    pad.y + pad.h / 2.0,
+                );
+                let hit = strokes
+                    .iter()
+                    .any(|(a, bnd)| seg_hits_rect(*a, *bnd, (px0, py0, px1, py1)));
+                if hit {
+                    v.push(Violation {
+                        rule: "SILK_OVER_PAD",
+                        severity: Severity::Warn,
+                        where_: format!("{} -> {}.{}", fp.reference, other.reference, pad.number),
+                        measured: 0.0,
+                        required: 0.0,
+                        message: format!(
+                            "reference {} overlaps pad {}.{}; assembly may misread it",
+                            fp.reference, other.reference, pad.number
+                        ),
+                    });
+                    reported = true;
+                    break;
+                }
+            }
+        }
+    }
+
     // Stable reporting order so two runs diff cleanly.
     v.sort_by(|a, b| {
         (a.rule, &a.where_)
@@ -303,4 +368,42 @@ pub fn format_report(r: &DrcReport) -> String {
     s.push_str("NOTE: geometry/manufacturing checks only. Electrical correctness\n");
     s.push_str("      (power integrity, EMC, decoupling) requires human review.\n");
     s
+}
+/// Does the segment `a -> b` touch the axis-aligned box? Liang–Barsky clipping:
+/// a segment misses the box only when it is fully outside one of its four slabs.
+fn seg_hits_rect(a: (f64, f64), b: (f64, f64), r: (f64, f64, f64, f64)) -> bool {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let mut t0 = 0.0f64;
+    let mut t1 = 1.0f64;
+    for (p, q) in [
+        (-dx, a.0 - r.0),
+        (dx, r.2 - a.0),
+        (-dy, a.1 - r.1),
+        (dy, r.3 - a.1),
+    ] {
+        if p.abs() < 1e-12 {
+            // parallel to this slab: reject only if it starts outside
+            if q < 0.0 {
+                return false;
+            }
+        } else {
+            let t = q / p;
+            if p < 0.0 {
+                if t > t1 {
+                    return false;
+                }
+                if t > t0 {
+                    t0 = t;
+                }
+            } else {
+                if t < t0 {
+                    return false;
+                }
+                if t < t1 {
+                    t1 = t;
+                }
+            }
+        }
+    }
+    t0 <= t1
 }

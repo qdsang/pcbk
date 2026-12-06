@@ -297,3 +297,67 @@ fn reference_stays_above_on_an_empty_board() {
     let (_, y0, _, _) = r1.pad_bbox();
     assert!((ty - (y0 - 1.45)).abs() < 1e-9);
 }
+
+#[test]
+fn bom_groups_identical_parts() {
+    let src = "board 40 30\npart R1 10k 0603\npart R2 10k 0603\npart R3 1k 0603\npart U1 MCU soic:8:p1.27:w6.0:l0.4\n";
+    let b = board::from_netlist(&model::parse_netlist(src).unwrap());
+    let csv = crate::manufacturing::bom_csv(&b);
+    assert!(csv.starts_with("Quantity,Value,Footprint,Side,Designators\n"));
+    let rows: Vec<&str> = csv.lines().skip(1).collect();
+    assert_eq!(rows.len(), 3, "10k/0603 group must collapse into one line: {csv}");
+    assert!(rows.iter().any(|r| r.starts_with("2,10k,") && r.contains("R1 R2")));
+}
+
+#[test]
+fn position_file_matches_kicad_export_format() {
+    let src = "board 40 30\npart R1 1k 0603 @ 12.775 15 0\n";
+    let b = board::from_netlist(&model::parse_netlist(src).unwrap());
+    let csv = crate::manufacturing::position_csv(&b);
+    assert_eq!(
+        csv,
+        "Ref,Val,Package,PosX,PosY,Rot,Side\n\"R1\",\"1k\",\"Chip_0603\",12.775000,-15.000000,0.000000,top\n"
+    );
+}
+
+#[test]
+fn drc_flags_duplicate_references() {
+    let src = "board 40 30\npart R1 1k 0603 @ 10 10 1\npart U1 MCU soic:8:p1.27:w6.0:l0.4 @ 25 15 0\n";
+    let b = board::from_netlist(&model::parse_netlist(src).unwrap());
+    let mut text = board::to_kicad_pcb(&b);
+    text = text.replace("\"Reference\" \"U1\"", "\"Reference\" \"R1\"");
+    let back = board::parse_board(&text).unwrap();
+    let r = drc::run(&back, &drc::Rules::default());
+    assert!(
+        r.violations.iter().any(|v| v.rule == "DUPLICATE_REF"),
+        "duplicate ref must be reported: {:?}",
+        r.violations.iter().map(|v| v.rule).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn drc_accepts_silk_on_a_roomy_board() {
+    let b = board::from_netlist(&model::parse_netlist("board 40 30\npart R1 1k 0603\npart U1 MCU soic:8:p1.27:w6.0:l0.4\n").unwrap());
+    let r = drc::run(&b, &drc::Rules::default());
+    assert!(
+        !r.violations.iter().any(|v| v.rule == "SILK_OVER_PAD"),
+        "roomy board should place every label: {:?}",
+        r.violations.iter().map(|v| (v.rule, &v.where_)).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn drc_flags_silk_when_the_board_is_packed() {
+    let mut src = String::from("board 12 10\n");
+    let mut i = 0;
+    for y in [2.0, 3.1, 4.2, 5.3, 6.4, 7.5] {
+        for x in [2.0, 3.1, 4.2, 5.3, 6.4, 7.5, 8.6, 9.7] {
+            i += 1;
+            src.push_str(&format!("part R{i} 1k 0603 @ {x} {y} 0\n"));
+        }
+    }
+    let b = board::from_netlist(&model::parse_netlist(&src).unwrap());
+    let r = drc::run(&b, &drc::Rules::default());
+    let silk = r.violations.iter().filter(|v| v.rule == "SILK_OVER_PAD").count();
+    assert!(silk > 0, "packed board must surface the overlap instead of hiding it");
+}

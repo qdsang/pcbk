@@ -17,7 +17,7 @@ description: 用声明式网表生成 KiCad 板文件、做几何 DRC、导出 G
 ## 什么时候不要用
 
 - 需要自动布线 —— pcbk 不布线，只做布局和检查
-- 需要坐标文件（贴片机 position）或 BOM —— 未实现，`pcb_export` 会明确报错而不是给假文件
+- 需要 xlsx 格式的 BOM —— 只出 CSV，且不打算改
 - 需要判断电路能不能工作 —— 只做几何与工艺，不碰电气正确性
 - 需要精确复刻某颗料的官方封装 —— 当前封装由公式合成，未经实测校准
 
@@ -28,7 +28,7 @@ description: 用声明式网表生成 KiCad 板文件、做几何 DRC、导出 G
 | `pcb_build` | 网表 → `.kicad_pcb`，顺带回 DRC 摘要 |
 | `pcb_drc` | 对已有板文件跑规则检查，返回结构化 violations |
 | `pcb_inspect` | 读出板结构：尺寸、器件、焊盘、网络 |
-| `pcb_export` | 导出 Gerber 七层 + Excellon 钻孔；`bom`/`position` 明确返回未实现 |
+| `pcb_export` | 导出 Gerber 七层 + 钻孔、BOM、坐标文件；其余格式明确报错 |
 
 ## 网表语法
 
@@ -45,6 +45,7 @@ net <网络名> <位号>.<脚号> ...
 - 脚号必须落在封装的实际焊盘数范围内。
 - `#` 开头是注释。
 - 圆角写成 `board 40 30 1.6 r3`，半径超过短边一半会被钳到一半（不能超过半个短边）。
+- 位号重复会直接报错（`DUPLICATE_REF`）；板子太挤导致位号压到焊盘会报 `SILK_OVER_PAD` 警告。
 
 示例：
 
@@ -76,6 +77,7 @@ hdr:<行>x<列>
 4. `pcb_inspect` 核对器件数、网络数是否与预期一致。
 5. 需要人看布局时出 SVG：`pcbk svg out.kicad_pcb -o out.svg`。
 6. 要投板时 `pcb_export` 出 Gerber，默认阻焊每边扩 0.05mm，板厂要求 0.1 就用 `--mask-expand 0.1`。
+   贴片要 BOM 和坐标：`pcb_export` 传 `format: "bom"` / `"position"`，坐标文件与 KiCad 官方逐字节一致。
 7. 交付前必须说明：DRC 只覆盖几何与工艺，电气正确性仍需人工复核；未布线网络属预期。
 
 ## 作为 MCP server 运行

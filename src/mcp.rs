@@ -48,12 +48,13 @@ pub fn tools() -> Value {
         },
         {
             "name": "pcb_export",
-            "description": "Export manufacturing outputs (gerber, drill, bom, position). Status: only `kicad_pcb` is implemented today; gerber/drill return NOT_IMPLEMENTED rather than a fake success.",
+            "description": "Export manufacturing outputs. `gerber` writes 7 layers plus drill; `drill` writes only the Excellon file; `bom` and `position` write assembly CSV. The position file matches `kicad-cli pcb export pos` byte for byte.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "Path to a .kicad_pcb file." },
-                    "format": { "type": "string", "enum": ["kicad_pcb", "gerber", "drill", "bom", "position"] }
+                    "format": { "type": "string", "enum": ["kicad_pcb", "gerber", "drill", "bom", "position"], "description": "gerber = 7 layers + drill; bom/position = assembly CSV." },
+                    "output_dir": { "type": "string", "description": "Directory for the output files. Defaults to the board's directory." }
                 },
                 "required": ["path", "format"]
             }
@@ -284,8 +285,27 @@ fn call_tool(name: &str, args: &Value) -> Value {
                         false,
                     )
                 }
+                "bom" | "position" => {
+                    if let Err(e) = std::fs::create_dir_all(&dir) {
+                        return text_result(format!("cannot create {dir}: {e}"), true);
+                    }
+                    let (name, body) = if fmt == "bom" {
+                        (format!("{dir}/{stem}-bom.csv"), crate::manufacturing::bom_csv(&b))
+                    } else {
+                        (format!("{dir}/{stem}-pos.csv"), crate::manufacturing::position_csv(&b))
+                    };
+                    if let Err(e) = std::fs::write(&name, &body) {
+                        return text_result(format!("cannot write {name}: {e}"), true);
+                    }
+                    text_result(
+                        serde_json::to_string_pretty(&json!({
+                            "format": fmt, "file": name, "rows": body.lines().count() - 1,
+                        })).unwrap(),
+                        false,
+                    )
+                }
                 other => text_result(
-                    format!("format `{other}` is not implemented; gerber, drill and kicad_pcb are"),
+                    format!("format `{other}` is not implemented; gerber, drill, bom, position and kicad_pcb are"),
                     true,
                 ),
             }
