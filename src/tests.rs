@@ -1,0 +1,242 @@
+//! Regression tests. Each one encodes a number that was measured by hand
+//! during bring-up, so a future refactor that changes behavior fails loudly.
+
+use crate::{board, drc, footprint, model, sexpr};
+
+#[test]
+fn sexpr_roundtrip_preserves_structure() {
+    let src = r#"(root (a "x y") (b 1.5) (c (d)))"#;
+    let ast = sexpr::parse(src).expect("parse");
+    assert_eq!(ast.head(), Some("root"));
+    let out = ast.to_string_pretty();
+    let again = sexpr::parse(&out).expect("reparse");
+    assert_eq!(ast, again);
+}
+
+#[test]
+fn sexpr_rejects_unbalanced_parens() {
+    assert!(sexpr::parse("(a (b)").is_err());
+    assert!(sexpr::parse(")(").is_err());
+}
+
+#[test]
+fn fmt_num_trims_and_normalizes() {
+    assert_eq!(sexpr::fmt_num(1.100000), "1.1");
+    assert_eq!(sexpr::fmt_num(2.0), "2");
+    assert_eq!(sexpr::fmt_num(-0.0), "0");
+    assert_eq!(sexpr::fmt_num(0.000001), "0.000001");
+}
+
+#[test]
+fn chip_0402_geometry_matches_table() {
+    let spec = footprint::parse_spec("0402").unwrap();
+    let pads = spec.pads();
+    assert_eq!(pads.len(), 2);
+    // Matches KiCad R_0402_1005Metric exactly: pad 0.54 x 0.64, centre ±0.51
+    assert!((pads[0].w - 0.54).abs() < 1e-9);
+    assert!((pads[0].h - 0.64).abs() < 1e-9);
+    assert!((pads[0].x + 0.51).abs() < 1e-9);
+    assert!((pads[1].x - 0.51).abs() < 1e-9);
+}
+
+#[test]
+fn soic8_has_eight_pads_in_two_rows() {
+    let spec = footprint::parse_spec("soic:8:p1.27:w6.0:l0.4").unwrap();
+    let pads = spec.pads();
+    assert_eq!(pads.len(), 8);
+    let left = pads.iter().filter(|p| p.x < 0.0).count();
+    let right = pads.iter().filter(|p| p.x > 0.0).count();
+    assert_eq!((left, right), (4, 4));
+    // Calibrated against KiCad SOIC-8_3.9x4.9mm_P1.27mm:
+    // pad 1.95 x 0.60, row centres at ±2.475, pin 1 at top-left (negative Y).
+    let minx = pads.iter().map(|p| p.x).fold(f64::MAX, f64::min);
+    let maxx = pads.iter().map(|p| p.x).fold(f64::MIN, f64::max);
+    assert!((maxx - minx - 4.95).abs() < 1e-9);
+    assert!((pads[0].w - 1.95).abs() < 1e-9);
+    assert!((pads[0].h - 0.60).abs() < 1e-9);
+    assert!((pads[0].y + 1.905).abs() < 1e-9, "pin 1 must be at top-left");
+}
+
+#[test]
+fn qfp32_has_eight_pads_per_side() {
+    let spec = footprint::parse_spec("qfp:32:p0.8:w0.3:bx7:by7").unwrap();
+    let pads = spec.pads();
+    assert_eq!(pads.len(), 32);
+    let nums: Vec<&str> = pads.iter().map(|p| p.number.as_str()).collect();
+    assert_eq!(nums.first(), Some(&"1"));
+    assert_eq!(nums.last(), Some(&"32"));
+}
+
+#[test]
+fn header_2x3_has_six_through_holes() {
+    let spec = footprint::parse_spec("hdr:2x3").unwrap();
+    let pads = spec.pads();
+    assert_eq!(pads.len(), 6);
+    assert!(pads.iter().all(|p| p.drill.is_some()));
+}
+
+#[test]
+fn netlist_rejects_pin_on_two_nets() {
+    let src = "board 20 20\npart R1 1k 0603\nnet A R1.1\nnet B R1.1\n";
+    let err = model::parse_netlist(src).unwrap_err();
+    assert!(err.contains("also on net"), "unexpected error: {}", err);
+}
+
+#[test]
+fn netlist_rejects_out_of_range_pin() {
+    let src = "board 20 20\npart R1 1k 0603\nnet A R1.9\n";
+    assert!(model::parse_netlist(src).is_err());
+}
+
+#[test]
+fn build_is_byte_deterministic() {
+    let src = "board 30 20\npart R1 1k 0603\npart C1 100n 0603\nnet A R1.1 C1.1\n";
+    let nl = model::parse_netlist(src).unwrap();
+    let a = board::to_kicad_pcb(&board::from_netlist(&nl));
+    let nl2 = model::parse_netlist(src).unwrap();
+    let b = board::to_kicad_pcb(&board::from_netlist(&nl2));
+    assert_eq!(a, b);
+}
+
+#[test]
+fn board_roundtrips_through_text() {
+    let src = "board 30 20\npart U1 MCU soic:8:p1.27:w6.0:l0.4\npart R1 1k 0603\nnet A U1.1 R1.1\n";
+    let nl = model::parse_netlist(src).unwrap();
+    let placed = board::from_netlist(&nl);
+    board::roundtrip_ok(&placed).expect("roundtrip");
+    let back = board::parse_board(&board::to_kicad_pcb(&placed)).unwrap();
+    assert_eq!(back.footprints.len(), 2);
+    assert_eq!(back.pad_count(), 10);
+    assert!(back.footprints.iter().any(|f| f.reference == "U1"));
+}
+
+#[test]
+fn clean_board_passes_drc() {
+    let src = "board 40 30\npart R1 1k 0603 @ 10 10\npart R2 1k 0603 @ 20 10\nnet A R1.1 R2.1\n";
+    let nl = model::parse_netlist(src).unwrap();
+    let placed = board::from_netlist(&nl);
+    let report = drc::run(&placed, &drc::Rules::default());
+    assert!(report.ok(), "expected pass, got {:?}", report.violations);
+}
+
+#[test]
+fn drc_catches_close_pads() {
+    // 0603 pads: centre offset 0.775, half width 0.4 -> inner edges 0.15 apart
+    let src = "board 20 20\npart R1 1k 0603 @ 5 5\npart R2 1k 0603 @ 7.02 5\nnet A R1.1\nnet B R2.1\n";
+    let nl = model::parse_netlist(src).unwrap();
+    let placed = board::from_netlist(&nl);
+    let report = drc::run(&placed, &drc::Rules::default());
+    assert!(!report.ok(), "expected a clearance violation");
+    assert!(report.violations.iter().any(|v| v.rule == "CLEARANCE"));
+}
+
+#[test]
+fn drc_catches_part_outside_outline() {
+    let src = "board 10 10\npart R1 1k 0603 @ 30 30\n";
+    let nl = model::parse_netlist(src).unwrap();
+    let placed = board::from_netlist(&nl);
+    let report = drc::run(&placed, &drc::Rules::default());
+    assert!(report.violations.iter().any(|v| v.rule == "PART_OUTSIDE"));
+}
+
+#[test]
+fn drc_catches_missing_outline() {
+    let src = "(kicad_pcb (version 20240108) (net 0 \"\"))";
+    let b = board::parse_board(src).unwrap();
+    let report = drc::run(&b, &drc::Rules::default());
+    assert!(report.violations.iter().any(|v| v.rule == "EDGE_MISSING"));
+}
+#[test]
+fn gerber_inverts_y_and_scales_to_4_6() {
+    // KiCad Y grows down, Gerber Y grows up; 1mm must become 1_000_000 units.
+    let src = "board 30 20\npart R1 1k 0603 @ 10 5\nnet A R1.1\n";
+    let nl = model::parse_netlist(src).unwrap();
+    let placed = board::from_netlist(&nl);
+    let g = crate::gerber::layer_file(&placed, crate::gerber::Layer::FCu);
+    assert!(g.contains("%FSLAX46Y46*%"));
+    // pad 1 of a 0603 sits left of the part origin: x = 10 - 0.825 = 9.175
+    // y = 5, inverted -> -5000000
+    assert!(g.contains("X9175000Y-5000000D03*"), "gerber body:\n{}", g);
+}
+
+#[test]
+fn gerber_declares_round_rect_macro_for_smd_pads() {
+    let src = "board 30 20\npart R1 1k 0603 @ 10 5\nnet A R1.1\n";
+    let nl = model::parse_netlist(src).unwrap();
+    let placed = board::from_netlist(&nl);
+    let g = crate::gerber::layer_file(&placed, crate::gerber::Layer::FCu);
+    assert!(g.contains("%AMRoundRect*"));
+    assert!(g.contains("RoundRect,"));
+    assert!(g.ends_with("M02*\n"));
+}
+
+#[test]
+fn paste_layer_excludes_through_holes() {
+    let src = "board 40 30\npart J1 H hdr:1x2\npart R1 1k 0603 @ 20 10\nnet A J1.1 R1.1\n";
+    let nl = model::parse_netlist(src).unwrap();
+    let placed = board::from_netlist(&nl);
+    let paste = crate::gerber::layer_file(&placed, crate::gerber::Layer::FPaste);
+    // only the 0603's two pads, not the header's two through-holes
+    assert_eq!(paste.matches("D03*").count(), 2);
+    let drill = crate::gerber::drill(&placed);
+    assert!(drill.contains("M48"));
+    assert!(drill.contains("M30"));
+    assert_eq!(drill.matches("\nX").count(), 2);
+}
+
+#[test]
+fn gerber_output_is_deterministic() {
+    let src = "board 30 20\npart R1 1k 0603\npart C1 100n 0603\nnet A R1.1 C1.1\n";
+    let a = board::from_netlist(&model::parse_netlist(src).unwrap());
+    let b = board::from_netlist(&model::parse_netlist(src).unwrap());
+    for l in [crate::gerber::Layer::FCu, crate::gerber::Layer::Silk, crate::gerber::Layer::Edge] {
+        assert_eq!(crate::gerber::layer_file(&a, l), crate::gerber::layer_file(&b, l));
+    }
+    assert_eq!(crate::gerber::drill(&a), crate::gerber::drill(&b));
+}
+
+#[test]
+fn every_reference_character_has_a_glyph() {
+    for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-.".chars() {
+        assert!(crate::silk_font::glyph(c).is_some(), "missing glyph for {c}");
+    }
+    assert!(crate::silk_font::glyph('~').is_none());
+}
+
+#[test]
+fn silk_text_is_stroked_inside_its_box() {
+    let strokes = crate::silk_font::strokes("U1", 10.0, 20.0, 1.0);
+    assert!(strokes.len() > 6);
+    for (a, b) in &strokes {
+        // 0.5 wide + 0.18 gap per char, two chars, 1.0 tall
+        assert!(a.0 >= 9.99 && a.0 <= 10.0 + 1.2, "x out of box: {a:?}");
+        assert!(a.1 >= 19.99 && a.1 <= 21.01, "y out of box: {a:?}");
+        assert!(b.0 >= 9.99 && b.0 <= 10.0 + 1.2);
+    }
+}
+
+#[test]
+fn solder_mask_is_larger_than_copper() {
+    let src = "board 30 20\npart R1 1k 0603\n";
+    let placed = board::from_netlist(&model::parse_netlist(src).unwrap());
+    let cu = crate::gerber::layer_file_with(&placed, crate::gerber::Layer::FCu, &crate::gerber::Opts { mask_expand: 0.0 });
+    let mask = crate::gerber::layer_file_with(&placed, crate::gerber::Layer::FMask, &crate::gerber::Opts { mask_expand: 0.05 });
+    assert_ne!(cu, mask);
+    // a 0.05 mm ring on each side turns the 0.80 x 0.95 pad into 0.90 x 1.05:
+    // r = 0.225, corner offsets ±0.225 / ±0.30 in the RoundRect macro
+    assert!(mask.contains("0.225000X-0.225000X-0.300000"), "mask macro: {mask}");
+    let plain = crate::gerber::layer_file_with(&placed, crate::gerber::Layer::FMask, &crate::gerber::Opts { mask_expand: 0.0 });
+    // only the FileFunction header differs once the expansion is zero
+    let body = |t: &str| t.split("G04 APERTURE END LIST*%").nth(1).unwrap_or("").to_string();
+    assert_eq!(body(&plain), body(&cu));
+}
+
+#[test]
+fn silkscreen_contains_reference_designators() {
+    let src = "board 30 20\npart R1 1k 0603\npart C7 100n 0603\n";
+    let placed = board::from_netlist(&model::parse_netlist(src).unwrap());
+    let silk = crate::gerber::layer_file(&placed, crate::gerber::Layer::Silk);
+    // 2 outlines (4 strokes each) + R1 and C7 strokes
+    let strokes = silk.matches("D01*").count();
+    assert!(strokes > 8 + 8, "expected glyph strokes, got {strokes}");
+}

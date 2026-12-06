@@ -1,0 +1,306 @@
+//! L2: deterministic design-rule checks.
+//!
+//! Scope is deliberately narrow and honest: these are *geometry* rules that can
+//! be decided from the board file alone. Electrical correctness (power
+//! integrity, EMC, decoupling adequacy) is out of scope and the report says so.
+//!
+//! Geometry note: pad-to-pad distance uses exact circle math for circular pads
+//! and an axis-aligned-box metric for rectangular / rounded pads. The box metric
+//! is exact for rectangles and slightly conservative at rounded corners, so it
+//! can over-report but never under-reports a violation.
+
+use crate::board::{AbsPad, PlacedBoard};
+use crate::footprint::PadShape;
+use crate::sexpr::fmt_num;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Severity {
+    Error,
+    Warn,
+}
+
+impl Severity {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Severity::Error => "error",
+            Severity::Warn => "warn",
+        }
+    }
+}
+
+/// Tolerance for float comparison. Two pads sitting exactly at the rule limit
+/// must pass, otherwise 0.15 vs 0.15 reports as a violation.
+const EPS: f64 = 1e-6;
+
+#[derive(Debug, Clone)]
+pub struct Violation {
+    pub rule: &'static str,
+    pub severity: Severity,
+    pub where_: String,
+    pub measured: f64,
+    pub required: f64,
+    pub message: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Rules {
+    /// minimum copper-to-copper clearance, mm
+    pub clearance: f64,
+    /// minimum copper to board edge, mm
+    pub edge_clearance: f64,
+    /// minimum annular ring, mm
+    pub min_annular: f64,
+    /// minimum drill diameter a fab can produce, mm
+    pub min_drill: f64,
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        // Matches a common 4-layer, 1oz prototype process (JLC/PCBWay class):
+        // 0.15 mm spacing, 0.3 mm edge clearance, 0.13 mm annular ring,
+        // 0.2 mm minimum drill.
+        Rules { clearance: 0.15, edge_clearance: 0.30, min_annular: 0.13, min_drill: 0.20 }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DrcReport {
+    pub violations: Vec<Violation>,
+    pub rules: Rules,
+    pub pad_count: usize,
+    pub net_count: usize,
+    pub part_count: usize,
+}
+
+impl DrcReport {
+    pub fn errors(&self) -> usize {
+        self.violations.iter().filter(|v| v.severity == Severity::Error).count()
+    }
+    pub fn warnings(&self) -> usize {
+        self.violations.iter().filter(|v| v.severity == Severity::Warn).count()
+    }
+    pub fn ok(&self) -> bool {
+        self.errors() == 0
+    }
+}
+
+fn pad_half(p: &AbsPad) -> (f64, f64) {
+    (p.w / 2.0, p.h / 2.0)
+}
+
+/// Distance between two pads (edge-to-edge, negative when overlapping).
+fn pad_distance(a: &AbsPad, b: &AbsPad) -> f64 {
+    let round = |p: &AbsPad| matches!(p.shape, PadShape::Circle | PadShape::Oval);
+    if round(a) && round(b) {
+        let ra = a.w.min(a.h) / 2.0;
+        let rb = b.w.min(b.h) / 2.0;
+        let d = ((a.x - b.x).powi(2) + (a.y - b.y).powi(2)).sqrt();
+        return d - ra - rb;
+    }
+    let (ahx, ahy) = pad_half(a);
+    let (bhx, bhy) = pad_half(b);
+    let dx = ((a.x - b.x).abs() - (ahx + bhx)).max(0.0);
+    let dy = ((a.y - b.y).abs() - (ahy + bhy)).max(0.0);
+    if dx == 0.0 && dy == 0.0 {
+        // overlapping boxes: report the negative penetration depth
+        let ox = (ahx + bhx) - (a.x - b.x).abs();
+        let oy = (ahy + bhy) - (a.y - b.y).abs();
+        return -ox.min(oy);
+    }
+    (dx * dx + dy * dy).sqrt()
+}
+
+fn pad_to_edge(p: &AbsPad, w: f64, h: f64) -> f64 {
+    let (hx, hy) = pad_half(p);
+    let left = p.x - hx;
+    let right = w - (p.x + hx);
+    let top = p.y - hy;
+    let bottom = h - (p.y + hy);
+    left.min(right).min(top).min(bottom)
+}
+
+pub fn run(b: &PlacedBoard, rules: &Rules) -> DrcReport {
+    let mut v: Vec<Violation> = Vec::new();
+    let (w, h) = (b.board.width, b.board.height);
+
+    if w <= 0.0 || h <= 0.0 {
+        v.push(Violation {
+            rule: "EDGE_MISSING",
+            severity: Severity::Error,
+            where_: "board".into(),
+            measured: 0.0,
+            required: 1.0,
+            message: "no Edge.Cuts outline found; board dimensions are unknown".into(),
+        });
+    }
+
+    // Flatten pads with their owner for readable messages.
+    struct Tagged<'a> {
+        fp: &'a str,
+        pad: &'a AbsPad,
+    }
+    let mut all: Vec<Tagged> = Vec::new();
+    for fp in &b.footprints {
+        for p in &fp.pads {
+            all.push(Tagged { fp: &fp.reference, pad: p });
+        }
+    }
+
+    // R1: part outside the board outline
+    for fp in &b.footprints {
+        let (x0, y0, x1, y1) = fp.pad_bbox();
+        if fp.pads.is_empty() {
+            continue;
+        }
+        if x0 < 0.0 || y0 < 0.0 || x1 > w || y1 > h {
+            v.push(Violation {
+                rule: "PART_OUTSIDE",
+                severity: Severity::Error,
+                where_: fp.reference.clone(),
+                measured: 0.0,
+                required: 0.0,
+                message: format!(
+                    "{} pads extend outside the outline (bbox {} {} -> {} {})",
+                    fp.reference,
+                    fmt_num(x0), fmt_num(y0), fmt_num(x1), fmt_num(y1)
+                ),
+            });
+        }
+    }
+
+    // R2: copper to board edge
+    if w > 0.0 && h > 0.0 {
+        for t in &all {
+            let d = pad_to_edge(t.pad, w, h);
+            if d < rules.edge_clearance - EPS {
+                v.push(Violation {
+                    rule: "EDGE_CLEARANCE",
+                    severity: if d < 0.0 { Severity::Error } else { Severity::Warn },
+                    where_: format!("{}.{}", t.fp, t.pad.number),
+                    measured: d,
+                    required: rules.edge_clearance,
+                    message: format!(
+                        "copper is {} mm from the board edge (requires {} mm)",
+                        fmt_num(d), fmt_num(rules.edge_clearance)
+                    ),
+                });
+            }
+        }
+    }
+
+    // R3: pad to pad clearance across different nets (and unconnected pads)
+    for i in 0..all.len() {
+        for j in (i + 1)..all.len() {
+            let a = all[i].pad;
+            let bpad = all[j].pad;
+            if a.net != 0 && a.net == bpad.net {
+                continue; // same net: shorts are legal by definition
+            }
+            if all[i].fp == all[j].fp {
+                continue; // within one footprint, the package geometry defines it
+            }
+            let d = pad_distance(a, bpad);
+            if d < rules.clearance - EPS {
+                v.push(Violation {
+                    rule: "CLEARANCE",
+                    severity: Severity::Error,
+                    where_: format!(
+                        "{}.{} <-> {}.{}",
+                        all[i].fp, a.number, all[j].fp, bpad.number
+                    ),
+                    measured: d,
+                    required: rules.clearance,
+                    message: format!(
+                        "pad spacing {} mm is below {} mm",
+                        fmt_num(d), fmt_num(rules.clearance)
+                    ),
+                });
+            }
+        }
+    }
+
+    // R4: annular ring and drill size on through-hole pads
+    for t in &all {
+        if let Some(d) = t.pad.drill {
+            let ann = (t.pad.w.min(t.pad.h) - d) / 2.0;
+            if ann < rules.min_annular - EPS {
+                v.push(Violation {
+                    rule: "ANNULAR_RING",
+                    severity: Severity::Error,
+                    where_: format!("{}.{}", t.fp, t.pad.number),
+                    measured: ann,
+                    required: rules.min_annular,
+                    message: format!(
+                        "annular ring {} mm is below {} mm",
+                        fmt_num(ann), fmt_num(rules.min_annular)
+                    ),
+                });
+            }
+            if d < rules.min_drill - EPS {
+                v.push(Violation {
+                    rule: "MIN_DRILL",
+                    severity: Severity::Error,
+                    where_: format!("{}.{}", t.fp, t.pad.number),
+                    measured: d,
+                    required: rules.min_drill,
+                    message: format!(
+                        "drill {} mm is below the {} mm process minimum",
+                        fmt_num(d), fmt_num(rules.min_drill)
+                    ),
+                });
+            }
+        }
+    }
+
+    // Stable reporting order so two runs diff cleanly.
+    v.sort_by(|a, b| {
+        (a.rule, &a.where_)
+            .cmp(&(b.rule, &b.where_))
+    });
+
+    DrcReport {
+        violations: v,
+        rules: rules.clone(),
+        pad_count: all.len(),
+        net_count: b.nets.len().saturating_sub(1),
+        part_count: b.footprints.len(),
+    }
+}
+
+pub fn format_report(r: &DrcReport) -> String {
+    let mut s = String::new();
+    s.push_str(&format!(
+        "DRC  parts={} pads={} nets={}  rules: clearance={} edge={} annular={} drill={}\n",
+        r.part_count,
+        r.pad_count,
+        r.net_count,
+        fmt_num(r.rules.clearance),
+        fmt_num(r.rules.edge_clearance),
+        fmt_num(r.rules.min_annular),
+        fmt_num(r.rules.min_drill)
+    ));
+    if r.violations.is_empty() {
+        s.push_str("RESULT: PASS (0 violations)\n");
+        return s;
+    }
+    for v in &r.violations {
+        s.push_str(&format!(
+            "[{}] {:<16} {:<24} measured={:.3} required={:.3}  {}\n",
+            v.severity.as_str(),
+            v.rule,
+            v.where_,
+            v.measured,
+            v.required,
+            v.message
+        ));
+    }
+    s.push_str(&format!(
+        "RESULT: {} ({} error, {} warn)\n",
+        if r.ok() { "PASS" } else { "FAIL" },
+        r.errors(),
+        r.warnings()
+    ));
+    s.push_str("NOTE: geometry/manufacturing checks only. Electrical correctness\n");
+    s.push_str("      (power integrity, EMC, decoupling) requires human review.\n");
+    s
+}

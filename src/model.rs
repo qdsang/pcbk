@@ -1,0 +1,291 @@
+//! L1: netlist model + deterministic placement.
+//!
+//! The input format is intentionally tiny — a few lines an LLM can emit
+//! reliably, and a human can diff:
+//!
+//! ```text
+//! board 80 60
+//! part U1 STM32G071 soic:8:p1.27:w5.4:l0.5
+//! part R1 10k 0402
+//! part R1 10k 0402 @ 12 8 90      # explicit x y rot(deg)
+//! net GND U1.4 R1.2 C1.2
+//! ```
+
+use crate::footprint::{parse_spec, FootprintSpec, Layer};
+
+#[derive(Debug, Clone)]
+pub struct BoardSpec {
+    pub width: f64,
+    pub height: f64,
+    pub thickness: f64,
+    pub corner_r: f64,
+}
+
+impl Default for BoardSpec {
+    fn default() -> Self {
+        BoardSpec { width: 80.0, height: 60.0, thickness: 1.6, corner_r: 0.0 }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Part {
+    pub reference: String,
+    pub value: String,
+    pub spec: FootprintSpec,
+    pub x: f64,
+    pub y: f64,
+    pub rot: f64,
+    pub layer: Layer,
+    pub placed: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Net {
+    pub name: String,
+    /// (reference, pin number)
+    pub pins: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Netlist {
+    pub board: BoardSpec,
+    pub parts: Vec<Part>,
+    pub nets: Vec<Net>,
+}
+
+impl Netlist {
+    pub fn part(&self, reference: &str) -> Option<&Part> {
+        self.parts.iter().find(|p| p.reference == reference)
+    }
+
+    /// Resolve a pin's net name. Empty string means unconnected (KiCad net 0).
+    pub fn net_of(&self, reference: &str, pin: &str) -> Option<&str> {
+        self.nets
+            .iter()
+            .find(|n| n.pins.iter().any(|(r, p)| r == reference && p == pin))
+            .map(|n| n.name.as_str())
+    }
+
+    pub fn stats(&self) -> Stats {
+        let pad_count: usize = self.parts.iter().map(|p| p.spec.pads().len()).sum();
+        Stats {
+            parts: self.parts.len(),
+            nets: self.nets.len(),
+            pads: pad_count,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Stats {
+    pub parts: usize,
+    pub nets: usize,
+    pub pads: usize,
+}
+
+pub fn parse_netlist(src: &str) -> Result<Netlist, String> {
+    let mut board = BoardSpec::default();
+    let mut parts: Vec<Part> = Vec::new();
+    let mut nets: Vec<Net> = Vec::new();
+    // (ref, pin) -> net name, to catch a pad claimed by two nets
+    let mut pin_owner: std::collections::HashMap<(String, String), String> =
+        std::collections::HashMap::new();
+
+    for (lineno, raw) in src.lines().enumerate() {
+        let line = strip_comment(raw).trim();
+        if line.is_empty() {
+            continue;
+        }
+        let toks: Vec<&str> = line.split_whitespace().collect();
+        let err = |m: &str| format!("line {}: {}", lineno + 1, m);
+        match toks[0] {
+            "board" => {
+                if toks.len() < 3 {
+                    return Err(err("board needs `<width> <height>`"));
+                }
+                board.width = toks[1].parse().map_err(|_| err("bad board width"))?;
+                board.height = toks[2].parse().map_err(|_| err("bad board height"))?;
+                if let Some(t) = toks.get(3) {
+                    board.thickness = t.parse().map_err(|_| err("bad thickness"))?;
+                }
+            }
+            "part" => {
+                if toks.len() < 4 {
+                    return Err(err("part needs `<ref> <value> <footprint>`"));
+                }
+                let spec = parse_spec(toks[3]).map_err(|e| err(&e))?;
+                let (mut x, mut y, mut rot, mut placed) = (0.0, 0.0, 0.0, false);
+                if let Some(at) = toks.iter().position(|t| *t == "@") {
+                    if toks.len() < at + 3 {
+                        return Err(err("`@` needs `<x> <y> [rot]`"));
+                    }
+                    x = toks[at + 1].parse().map_err(|_| err("bad x"))?;
+                    y = toks[at + 2].parse().map_err(|_| err("bad y"))?;
+                    if let Some(r) = toks.get(at + 3) {
+                        rot = r.parse().map_err(|_| err("bad rotation"))?;
+                    }
+                    placed = true;
+                }
+                if parts.iter().any(|p| p.reference == toks[1]) {
+                    return Err(err(&format!("duplicate reference `{}`", toks[1])));
+                }
+                parts.push(Part {
+                    reference: toks[1].to_string(),
+                    value: toks[2].to_string(),
+                    spec,
+                    x,
+                    y,
+                    rot,
+                    layer: Layer::Front,
+                    placed,
+                });
+            }
+            "net" => {
+                if toks.len() < 2 {
+                    return Err(err("net needs a name"));
+                }
+                let name = toks[1].to_string();
+                if nets.iter().any(|n| n.name == name) {
+                    return Err(err(&format!("duplicate net `{}`", name)));
+                }
+                let mut pins = Vec::new();
+                for t in &toks[2..] {
+                    let (r, p) = t
+                        .split_once('.')
+                        .ok_or_else(|| err(&format!("pin `{}` must be `<ref>.<pin>`", t)))?;
+                    let part = parts
+                        .iter()
+                        .find(|x| x.reference == r)
+                        .ok_or_else(|| err(&format!("net `{}` references unknown part `{}`", name, r)))?;
+                    let n_pads = part.spec.pads().len();
+                    let pin_no: usize = p
+                        .parse()
+                        .map_err(|_| err(&format!("pin `{}` is not a number", t)))?;
+                    if pin_no == 0 || pin_no > n_pads {
+                        return Err(err(&format!(
+                            "pin `{}` out of range: {} has {} pads",
+                            t, r, n_pads
+                        )));
+                    }
+                    // a pad may belong to exactly one net, across all nets
+                    if let Some(prev) = pin_owner.get(&(r.to_string(), p.to_string())) {
+                        if prev != &name {
+                            return Err(err(&format!(
+                                "pin `{}` is on net `{}` and also on net `{}`",
+                                t, prev, name
+                            )));
+                        }
+                    }
+                    if pins.iter().any(|(rr, pp)| rr == r && pp == p) {
+                        return Err(err(&format!("pin `{}` listed twice in the same net", t)));
+                    }
+                    pin_owner.insert((r.to_string(), p.to_string()), name.clone());
+                    pins.push((r.to_string(), p.to_string()));
+                }
+                nets.push(Net { name, pins });
+            }
+            other => return Err(err(&format!("unknown directive `{}`", other))),
+        }
+    }
+
+    if parts.is_empty() {
+        return Err("netlist has no parts".into());
+    }
+    let mut nl = Netlist { board, parts, nets };
+    auto_place(&mut nl);
+    Ok(nl)
+}
+
+fn strip_comment(line: &str) -> &str {
+    match line.find('#') {
+        Some(i) => &line[..i],
+        None => line,
+    }
+}
+
+/// Deterministic two-pass placement:
+///   1. greedily wrap parts into rows by their pad bounding box,
+///   2. distribute each row evenly across the usable width, and spread the
+///      rows evenly down the usable height.
+///
+/// Same netlist always yields the same coordinates (byte-stable output), and
+/// the result actually uses the board area instead of piling everything in one
+/// corner — which also keeps clearances honest.
+pub fn auto_place(nl: &mut Netlist) {
+    let margin = 4.0;
+    let gap = 1.5;
+    let usable_w = (nl.board.width - margin * 2.0).max(1.0);
+    let usable_h = (nl.board.height - margin * 2.0).max(1.0);
+
+    let mut order: Vec<usize> = nl
+        .parts
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| !p.placed)
+        .map(|(i, _)| i)
+        .collect();
+    order.sort_by(|a, b| nl.parts[*a].reference.cmp(&nl.parts[*b].reference));
+    if order.is_empty() {
+        return;
+    }
+
+    // pass 1: rows
+    struct Item {
+        idx: usize,
+        w: f64,
+        h: f64,
+        x0: f64,
+        y0: f64,
+    }
+    let mut rows: Vec<Vec<Item>> = Vec::new();
+    let mut row: Vec<Item> = Vec::new();
+    let mut row_w = 0.0;
+    for idx in order {
+        let (x0, y0, x1, y1) = nl.parts[idx].spec.extent();
+        let it = Item { idx, w: x1 - x0, h: y1 - y0, x0, y0 };
+        let extra = if row.is_empty() { it.w } else { row_w + gap + it.w };
+        if !row.is_empty() && extra > usable_w {
+            rows.push(std::mem::take(&mut row));
+            row_w = it.w;
+        } else {
+            row_w = extra;
+        }
+        row.push(it);
+    }
+    if !row.is_empty() {
+        rows.push(row);
+    }
+
+    // pass 2: vertical distribution
+    let total_h: f64 = rows.iter().map(|r| r.iter().map(|i| i.h).fold(0.0, f64::max)).sum();
+    let n_rows = rows.len() as f64;
+    let v_gap = if n_rows > 1.0 {
+        ((usable_h - total_h) / (n_rows - 1.0)).clamp(gap, 20.0)
+    } else {
+        0.0
+    };
+    let block_h = total_h + v_gap * (n_rows - 1.0);
+    let mut y = margin + ((usable_h - block_h) / 2.0).max(0.0);
+
+    for r in &rows {
+        let row_h = r.iter().map(|i| i.h).fold(0.0, f64::max);
+        let sum_w: f64 = r.iter().map(|i| i.w).sum();
+        let n = r.len() as f64;
+        // even spacing: n+1 gaps, capped so parts don't drift to the extremes
+        let h_gap = if n > 0.0 {
+            ((usable_w - sum_w) / (n + 1.0)).clamp(gap, 15.0)
+        } else {
+            gap
+        };
+        let used = sum_w + h_gap * (n + 1.0);
+        let mut x = margin + ((usable_w - used) / 2.0).max(0.0) + h_gap;
+        for it in r {
+            let vert_offset = (row_h - it.h) / 2.0;
+            nl.parts[it.idx].x = x - it.x0;
+            nl.parts[it.idx].y = y + vert_offset - it.y0;
+            nl.parts[it.idx].placed = true;
+            x += it.w + h_gap;
+        }
+        y += row_h + v_gap;
+    }
+}

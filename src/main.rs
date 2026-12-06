@@ -1,0 +1,460 @@
+//! pcbk — headless, deterministic PCB builder.
+//!
+//! `netlist -> placed board -> .kicad_pcb -> DRC report`
+//!
+//! Everything is CLI-first so an agent can drive it without a GUI, a license,
+//! or a 2 GB install.
+
+mod board;
+mod drc;
+mod footprint;
+mod gerber;
+mod lib_export;
+mod mcp;
+mod model;
+mod sexpr;
+mod silk_font;
+mod viz;
+
+#[cfg(test)]
+mod tests;
+
+use std::fs;
+use std::process::ExitCode;
+use std::time::Instant;
+
+fn usage() -> String {
+    [
+        "pcbk 0.1 — headless PCB builder",
+        "",
+        "USAGE:",
+        "  pcbk build <netlist.nl> -o <out.kicad_pcb> [--drc] [--json]",
+        "  pcbk drc <file.kicad_pcb> [--json] [--clearance 0.15]",
+        "  pcbk inspect <file.kicad_pcb> [--json]",
+        "  pcbk parse <file.kicad_pcb>          # L0 syntax check only",
+        "  pcbk svg <file.kicad_pcb> -o <out.svg> [--scale 10]",
+        "  pcbk lib <netlist.nl> -o <dir>        # emit .kicad_mod + fp-lib-table",
+        "  pcbk gerber <file.kicad_pcb> -o <dir> # export Gerber + Excellon",
+        "  pcbk mcp-schema                      # MCP tool definitions as JSON",
+        "",
+        "NETLIST:",
+        "  board 80 60 [thickness]",
+        "  part <ref> <value> <footprint> [@ <x> <y> [rot]]",
+        "  net <name> <ref>.<pin> ...",
+        "",
+        "FOOTPRINT: 0402 0603 0805 1206",
+        "           soic:<pins>:p<pitch>:w<span>:l<lead_w>",
+        "           qfp:<pins>:p<pitch>:w<lead_w>:bx<body_x>:by<body_y>",
+        "           hdr:<rows>x<cols>",
+    ]
+    .join("\n")
+}
+
+fn arg_value(args: &[String], flag: &str) -> Option<String> {
+    args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned()
+}
+fn has_flag(args: &[String], flag: &str) -> bool {
+    args.iter().any(|a| a == flag)
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() {
+        println!("{}", usage());
+        return ExitCode::SUCCESS;
+    }
+    match args[0].as_str() {
+        "build" => cmd_build(&args),
+        "drc" => cmd_drc(&args),
+        "inspect" => cmd_inspect(&args),
+        "parse" => cmd_parse(&args),
+        "svg" => cmd_svg(&args),
+        "lib" => cmd_lib(&args),
+        "gerber" => cmd_gerber(&args),
+        "mcp-schema" => {
+            println!("{}", mcp::tools_json());
+            ExitCode::SUCCESS
+        }
+        "-h" | "--help" | "help" => {
+            println!("{}", usage());
+            ExitCode::SUCCESS
+        }
+        other => {
+            eprintln!("unknown command `{}`\n\n{}", other, usage());
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn cmd_build(args: &[String]) -> ExitCode {
+    let Some(input) = args.get(1).filter(|a| !a.starts_with('-')) else {
+        eprintln!("build: missing <netlist.nl>");
+        return ExitCode::from(2);
+    };
+    let Some(out) = arg_value(args, "-o") else {
+        eprintln!("build: missing -o <out.kicad_pcb>");
+        return ExitCode::from(2);
+    };
+
+    let t0 = Instant::now();
+    let src = match fs::read_to_string(input) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("build: cannot read {}: {}", input, e);
+            return ExitCode::FAILURE;
+        }
+    };
+    let nl = match model::parse_netlist(&src) {
+        Ok(n) => n,
+        Err(e) => {
+            eprintln!("build: netlist error: {}", e);
+            return ExitCode::FAILURE;
+        }
+    };
+    let stats = nl.stats();
+    let placed = board::from_netlist(&nl);
+
+    if let Err(e) = board::roundtrip_ok(&placed) {
+        eprintln!("build: internal round-trip check failed: {}", e);
+        return ExitCode::FAILURE;
+    }
+
+    let mask = arg_value(args, "--mask-expand")
+        .and_then(|v| v.parse::<f64>().ok())
+        .unwrap_or(board::MASK_CLEARANCE);
+    let text = board::to_kicad_pcb_with(&placed, mask);
+    if let Err(e) = fs::write(&out, &text) {
+        eprintln!("build: cannot write {}: {}", out, e);
+        return ExitCode::FAILURE;
+    }
+    let elapsed = t0.elapsed();
+
+    let report = drc::run(&placed, &drc::Rules::default());
+    if has_flag(args, "--json") {
+        let j = serde_json::json!({
+            "ok": report.ok(),
+            "output": out,
+            "bytes": text.len(),
+            "parts": stats.parts,
+            "pads": stats.pads,
+            "nets": stats.nets,
+            "elapsed_ms": elapsed.as_secs_f64() * 1000.0,
+            "drc": {
+                "errors": report.errors(),
+                "warnings": report.warnings(),
+                "violations": report.violations.iter().map(|v| serde_json::json!({
+                    "rule": v.rule,
+                    "severity": v.severity.as_str(),
+                    "at": v.where_,
+                    "measured": v.measured,
+                    "required": v.required,
+                })).collect::<Vec<_>>(),
+            }
+        });
+        println!("{}", serde_json::to_string_pretty(&j).unwrap());
+    } else {
+        println!(
+            "built {}  {} parts / {} pads / {} nets  {} bytes  {:.2} ms",
+            out,
+            stats.parts,
+            stats.pads,
+            stats.nets,
+            text.len(),
+            elapsed.as_secs_f64() * 1000.0
+        );
+        if has_flag(args, "--drc") {
+            print!("{}", drc::format_report(&report));
+        }
+    }
+
+    if report.ok() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
+}
+
+fn cmd_drc(args: &[String]) -> ExitCode {
+    let Some(path) = args.get(1).filter(|a| !a.starts_with('-')) else {
+        eprintln!("drc: missing <file.kicad_pcb>");
+        return ExitCode::from(2);
+    };
+    let src = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("drc: cannot read {}: {}", path, e);
+            return ExitCode::FAILURE;
+        }
+    };
+    let b = match board::parse_board(&src) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("drc: parse failed: {}", e);
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut rules = drc::Rules::default();
+    if let Some(c) = arg_value(args, "--clearance").and_then(|s| s.parse::<f64>().ok()) {
+        rules.clearance = c;
+    }
+    let report = drc::run(&b, &rules);
+
+    if has_flag(args, "--json") {
+        let j = serde_json::json!({
+            "ok": report.ok(),
+            "parts": report.part_count,
+            "pads": report.pad_count,
+            "nets": report.net_count,
+            "errors": report.errors(),
+            "warnings": report.warnings(),
+            "violations": report.violations.iter().map(|v| serde_json::json!({
+                "rule": v.rule,
+                "severity": v.severity.as_str(),
+                "at": v.where_,
+                "measured": v.measured,
+                "required": v.required,
+                "message": v.message,
+            })).collect::<Vec<_>>(),
+        });
+        println!("{}", serde_json::to_string_pretty(&j).unwrap());
+    } else {
+        print!("{}", drc::format_report(&report));
+    }
+
+    if report.ok() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
+}
+
+fn cmd_inspect(args: &[String]) -> ExitCode {
+    let Some(path) = args.get(1).filter(|a| !a.starts_with('-')) else {
+        eprintln!("inspect: missing <file.kicad_pcb>");
+        return ExitCode::from(2);
+    };
+    let src = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("inspect: cannot read {}: {}", path, e);
+            return ExitCode::FAILURE;
+        }
+    };
+    let b = match board::parse_board(&src) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("inspect: parse failed: {}", e);
+            return ExitCode::FAILURE;
+        }
+    };
+    if has_flag(args, "--json") {
+        let j = serde_json::json!({
+            "board": {
+                "width": b.board.width,
+                "height": b.board.height,
+                "thickness": b.board.thickness,
+            },
+            "parts": b.footprints.len(),
+            "pads": b.pad_count(),
+            "nets": b.nets.len().saturating_sub(1),
+            "footprints": b.footprints.iter().map(|f| serde_json::json!({
+                "ref": f.reference,
+                "value": f.value,
+                "lib": f.lib_name,
+                "at": [f.x, f.y, f.rot],
+                "pads": f.pads.len(),
+            })).collect::<Vec<_>>(),
+        });
+        println!("{}", serde_json::to_string_pretty(&j).unwrap());
+    } else {
+        println!(
+            "board {} x {} mm, {} mm thick",
+            b.board.width, b.board.height, b.board.thickness
+        );
+        println!("{} parts, {} pads, {} nets", b.footprints.len(), b.pad_count(), b.nets.len().saturating_sub(1));
+        for f in &b.footprints {
+            println!(
+                "  {:<6} {:<12} {:<28} at ({}, {}) rot {}",
+                f.reference, f.value, f.lib_name, f.x, f.y, f.rot
+            );
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn cmd_parse(args: &[String]) -> ExitCode {
+    let Some(path) = args.get(1) else {
+        eprintln!("parse: missing <file>");
+        return ExitCode::from(2);
+    };
+    let src = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("parse: cannot read {}: {}", path, e);
+            return ExitCode::FAILURE;
+        }
+    };
+    match sexpr::parse(&src) {
+        Ok(ast) => {
+            println!(
+                "OK  {} bytes  top-level: {}  children: {}",
+                src.len(),
+                ast.head().unwrap_or("<none>"),
+                ast.as_list().map(|l| l.len()).unwrap_or(0)
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("parse: {}", e);
+            ExitCode::FAILURE
+        }
+    }
+}
+fn cmd_svg(args: &[String]) -> ExitCode {
+    let Some(path) = args.get(1).filter(|a| !a.starts_with('-')) else {
+        eprintln!("svg: missing <file.kicad_pcb>");
+        return ExitCode::from(2);
+    };
+    let Some(out) = arg_value(args, "-o") else {
+        eprintln!("svg: missing -o <out.svg>");
+        return ExitCode::from(2);
+    };
+    let src = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("svg: cannot read {}: {}", path, e);
+            return ExitCode::FAILURE;
+        }
+    };
+    let b = match board::parse_board(&src) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("svg: parse failed: {}", e);
+            return ExitCode::FAILURE;
+        }
+    };
+    let scale = arg_value(args, "--scale").and_then(|s| s.parse::<f64>().ok()).unwrap_or(10.0);
+    if let Err(e) = fs::write(&out, viz::to_svg(&b, scale)) {
+        eprintln!("svg: cannot write {}: {}", out, e);
+        return ExitCode::FAILURE;
+    }
+    println!("wrote {}", out);
+    ExitCode::SUCCESS
+}
+
+fn cmd_lib(args: &[String]) -> ExitCode {
+    let Some(input) = args.get(1).filter(|a| !a.starts_with('-')) else {
+        eprintln!("lib: missing <netlist.nl>");
+        return ExitCode::from(2);
+    };
+    let Some(dir) = arg_value(args, "-o") else {
+        eprintln!("lib: missing -o <dir>");
+        return ExitCode::from(2);
+    };
+    let src = match fs::read_to_string(input) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("lib: cannot read {}: {}", input, e);
+            return ExitCode::FAILURE;
+        }
+    };
+    let nl = match model::parse_netlist(&src) {
+        Ok(n) => n,
+        Err(e) => {
+            eprintln!("lib: netlist error: {}", e);
+            return ExitCode::FAILURE;
+        }
+    };
+    let pretty = format!("{}/pcbk.pretty", dir);
+    if let Err(e) = fs::create_dir_all(&pretty) {
+        eprintln!("lib: cannot create {}: {}", pretty, e);
+        return ExitCode::FAILURE;
+    }
+    let specs: Vec<&footprint::FootprintSpec> = nl.parts.iter().map(|p| &p.spec).collect();
+    let files = lib_export::collect(&specs);
+    for (name, text) in &files {
+        let path = format!("{}/{}.kicad_mod", pretty, name);
+        if let Err(e) = fs::write(&path, text) {
+            eprintln!("lib: cannot write {}: {}", path, e);
+            return ExitCode::FAILURE;
+        }
+    }
+    let table = lib_export::fp_lib_table("pcbk", "pcbk.pretty");
+    let table_path = format!("{}/fp-lib-table", dir);
+    if let Err(e) = fs::write(&table_path, &table) {
+        eprintln!("lib: cannot write {}: {}", table_path, e);
+        return ExitCode::FAILURE;
+    }
+    println!("wrote {} footprints to {}", files.len(), pretty);
+    println!("wrote {}", table_path);
+    ExitCode::SUCCESS
+}
+
+fn cmd_gerber(args: &[String]) -> ExitCode {
+    let Some(path) = args.get(1).filter(|a| !a.starts_with('-')) else {
+        eprintln!("gerber: missing <file.kicad_pcb>");
+        return ExitCode::from(2);
+    };
+    let Some(dir) = arg_value(args, "-o") else {
+        eprintln!("gerber: missing -o <dir>");
+        return ExitCode::from(2);
+    };
+    let src = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("gerber: cannot read {}: {}", path, e);
+            return ExitCode::FAILURE;
+        }
+    };
+    let b = match board::parse_board(&src) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("gerber: parse failed: {}", e);
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Err(e) = fs::create_dir_all(&dir) {
+        eprintln!("gerber: cannot create {}: {}", dir, e);
+        return ExitCode::FAILURE;
+    }
+    let stem = std::path::Path::new(path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("board");
+
+    let mut opts = gerber::Opts::default();
+    if let Some(v) = arg_value(args, "--mask-expand").and_then(|s| s.parse::<f64>().ok()) {
+        opts.mask_expand = v;
+    }
+    let layers = [
+        gerber::Layer::FCu,
+        gerber::Layer::BCu,
+        gerber::Layer::FMask,
+        gerber::Layer::BMask,
+        gerber::Layer::FPaste,
+        gerber::Layer::Silk,
+        gerber::Layer::Edge,
+    ];
+    let mut total = 0usize;
+    for l in layers {
+        let text = gerber::layer_file_with(&b, l, &opts);
+        let out = format!("{}/{}-{}", dir, stem, l.file_suffix());
+        if let Err(e) = fs::write(&out, &text) {
+            eprintln!("gerber: cannot write {}: {}", out, e);
+            return ExitCode::FAILURE;
+        }
+        total += text.len();
+    }
+    let drl = gerber::drill(&b);
+    let out = format!("{}/{}.drl", dir, stem);
+    if let Err(e) = fs::write(&out, &drl) {
+        eprintln!("gerber: cannot write {}: {}", out, e);
+        return ExitCode::FAILURE;
+    }
+    total += drl.len();
+    println!(
+        "exported 7 gerber layers + drill to {}  ({} bytes)",
+        dir, total
+    );
+    ExitCode::SUCCESS
+}

@@ -1,0 +1,17 @@
+[package]
+name = "pcbk"
+version = "0.1.0"
+edition = "2021"
+description = "Headless, deterministic PCB builder: netlist -> .kicad_pcb -> DRC"
+
+[[bin]]
+name = "pcbk"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"
+
+[profile.release]
+opt-level = 2
+strip = true
+lto = true

@@ -1,0 +1,346 @@
+//! L3: manufacturing output — RS-274X Gerber and Excellon drill.
+//!
+//! Conventions matched to KiCad 8's own exporter so the files drop into the same
+//! fab pipeline:
+//!   * 4.6 fixed-point, millimetres, leading zeros omitted
+//!   * Gerber Y axis is inverted relative to KiCad's Y-down board coordinates
+//!   * rounded pads use the `RoundRect` aperture macro (same parameter order)
+//!
+//! Determinism: no timestamps are emitted that change between runs.
+
+use crate::board::{AbsPad, PlacedBoard};
+use crate::footprint::PadShape;
+use std::collections::BTreeMap;
+
+/// Scale factor for 4.6 format.
+const SCALE: f64 = 1_000_000.0;
+/// Fixed instead of "now", so two runs produce identical bytes.
+const GEN_DATE: &str = "2026-01-01T00:00:00+00:00";
+
+/// Export options. `mask_expand` is the solder-mask opening around each pad;
+/// fab houses generally want 0.05–0.1 mm so the mask does not encroach on the
+/// copper after registration error.
+#[derive(Debug, Clone)]
+pub struct Opts {
+    pub mask_expand: f64,
+}
+
+impl Default for Opts {
+    fn default() -> Self {
+        Opts { mask_expand: 0.05 }
+    }
+}
+
+fn gx(v: f64) -> i64 {
+    (v * SCALE).round() as i64
+}
+fn gy(v: f64) -> i64 {
+    // Gerber's Y grows upward; KiCad's board Y grows downward.
+    -((v * SCALE).round() as i64)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layer {
+    FCu,
+    BCu,
+    FMask,
+    BMask,
+    FPaste,
+    Silk,
+    Edge,
+}
+
+impl Layer {
+    pub fn file_suffix(&self) -> &'static str {
+        match self {
+            Layer::FCu => "F_Cu.gtl",
+            Layer::BCu => "B_Cu.gbl",
+            Layer::FMask => "F_Mask.gts",
+            Layer::BMask => "B_Mask.gbs",
+            Layer::FPaste => "F_Paste.gtp",
+            Layer::Silk => "F_Silkscreen.gto",
+            Layer::Edge => "Edge_Cuts.gm1",
+        }
+    }
+    fn file_function(&self) -> &'static str {
+        match self {
+            Layer::FCu => "Copper,L1,Top",
+            Layer::BCu => "Copper,L2,Bot",
+            Layer::FMask => "Soldermask,Top",
+            Layer::BMask => "Soldermask,Bot",
+            Layer::FPaste => "Paste,Top",
+            Layer::Silk => "Legend,Top",
+            Layer::Edge => "Profile,NP",
+        }
+    }
+    fn is_copper(&self) -> bool {
+        matches!(self, Layer::FCu | Layer::BCu)
+    }
+}
+
+/// One aperture definition, keyed by its canonical description.
+#[derive(Debug, Clone)]
+enum Aperture {
+    Circle(f64),
+    Rect(f64, f64),
+    Oval(f64, f64),
+    RoundRect { w: f64, h: f64, r: f64 },
+}
+
+impl Aperture {
+    fn key(&self) -> String {
+        match self {
+            Aperture::Circle(d) => format!("C{:.4}", d),
+            Aperture::Rect(w, h) => format!("R{:.4}x{:.4}", w, h),
+            Aperture::Oval(w, h) => format!("O{:.4}x{:.4}", w, h),
+            Aperture::RoundRect { w, h, r } => format!("RR{:.4}x{:.4}x{:.4}", w, h, r),
+        }
+    }
+}
+
+fn pad_aperture(p: &AbsPad, expand: f64) -> Aperture {
+    let w = p.w + expand * 2.0;
+    let h = p.h + expand * 2.0;
+    match p.shape {
+        PadShape::Circle => Aperture::Circle(w.min(h)),
+        PadShape::Oval => Aperture::Oval(w, h),
+        PadShape::Rect => Aperture::Rect(w, h),
+        PadShape::RoundRect => {
+            // KiCad uses rratio 0.25 on the smaller dimension; cap at half the
+            // short side so a degenerate pad cannot produce a negative body.
+            let r = (0.25 * w.min(h)).min(w / 2.0).min(h / 2.0);
+            Aperture::RoundRect { w, h, r }
+        }
+    }
+}
+
+fn round_rect_macro() -> &'static str {
+    "%AMRoundRect*\n\
+0 Rectangle with rounded corners*\n\
+0 $1 Rounding radius*\n\
+0 $2 $3 $4 $5 $6 $7 $8 $9 X,Y pos of 4 corners*\n\
+0 Add a 4 corners polygon primitive as box body*\n\
+4,1,4,$2,$3,$4,$5,$6,$7,$8,$9,$2,$3,0*\n\
+0 Add four circle primitives for the rounded corners*\n\
+1,1,$1+$1,$2,$3*\n\
+1,1,$1+$1,$4,$5*\n\
+1,1,$1+$1,$6,$7*\n\
+1,1,$1+$1,$8,$9*\n\
+0 Add four rect primitives between the rounded corners*\n\
+20,1,$1+$1,$2,$3,$4,$5,0*\n\
+20,1,$1+$1,$4,$5,$6,$7,0*\n\
+20,1,$1+$1,$6,$7,$8,$9,0*\n\
+20,1,$1+$1,$8,$9,$2,$3,0*%\n"
+}
+
+fn aperture_def(dcode: usize, a: &Aperture) -> String {
+    match a {
+        Aperture::Circle(d) => format!("%ADD{code}C,{:.6}*%\n", d, code = dcode),
+        Aperture::Rect(w, h) => format!("%ADD{code}R,{:.6}X{:.6}*%\n", w, h, code = dcode),
+        Aperture::Oval(w, h) => format!("%ADD{code}O,{:.6}X{:.6}*%\n", w, h, code = dcode),
+        Aperture::RoundRect { w, h, r } => {
+            // inverse of the macro: corners sit inward by the radius
+            let cx = w / 2.0 - r;
+            let cy = h / 2.0 - r;
+            let nx = -cx;
+            let ny = -cy;
+            format!(
+                "%ADD{code}RoundRect,{r:.6}X{nx:.6}X{ny:.6}X{cx:.6}X{ny:.6}X{cx:.6}X{cy:.6}X{nx:.6}X{cy:.6}X0*%\n",
+                code = dcode,
+                r = r,
+                cx = cx,
+                cy = cy,
+                nx = nx,
+                ny = ny
+            )
+        }
+    }
+}
+
+fn header(layer: Layer, has_macro: bool) -> String {
+    let mut s = String::new();
+    s.push_str("%TF.GenerationSoftware,pcbk,pcbk,0.1*%\n");
+    s.push_str(&format!("%TF.CreationDate,{}*%\n", GEN_DATE));
+    s.push_str(&format!("%TF.FileFunction,{}*%\n", layer.file_function()));
+    s.push_str("%TF.FilePolarity,Positive*%\n");
+    s.push_str("%FSLAX46Y46*%\n");
+    s.push_str("%MOMM*%\n");
+    s.push_str("%LPD*%\n");
+    s.push_str("G01*\n");
+    if has_macro {
+        s.push_str(round_rect_macro());
+    }
+    s
+}
+
+/// Collect the pads that belong on a given layer, in a stable order.
+fn pads_for(b: &PlacedBoard, layer: Layer) -> Vec<&AbsPad> {
+    let mut out: Vec<&AbsPad> = Vec::new();
+    for fp in &b.footprints {
+        for p in &fp.pads {
+            let include = match layer {
+                Layer::FCu => true,
+                Layer::BCu => p.drill.is_some(),
+                Layer::FMask => true,
+                Layer::BMask => p.drill.is_some(),
+                Layer::FPaste => p.drill.is_none(),
+                Layer::Silk | Layer::Edge => false,
+            };
+            if include {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+pub fn render(pcb: &PlacedBoard, layer: Layer) -> String {
+    render_with(pcb, layer, &Opts::default())
+}
+
+pub fn render_with(pcb: &PlacedBoard, layer: Layer, opts: &Opts) -> String {
+    let pads = pads_for(pcb, layer);
+    let expand = if matches!(layer, Layer::FMask | Layer::BMask) {
+        opts.mask_expand
+    } else {
+        0.0
+    };
+
+    // assign aperture codes deterministically (BTreeMap keeps ordering stable)
+    let mut apertures: BTreeMap<String, (usize, Aperture)> = BTreeMap::new();
+    let mut next_code = 10usize;
+    // outline layers draw with a plain round pen instead of pad apertures
+    if matches!(layer, Layer::Silk | Layer::Edge) {
+        let pen = if layer == Layer::Edge { 0.10 } else { 0.15 };
+        let a = Aperture::Circle(pen);
+        apertures.insert(a.key(), (10, a));
+        next_code = 11;
+    } else {
+        for p in &pads {
+            let a = pad_aperture(p, expand);
+            let k = a.key();
+            if !apertures.contains_key(&k) {
+                apertures.insert(k, (next_code, a));
+                next_code += 1;
+            }
+        }
+    }
+    let has_macro = apertures
+        .values()
+        .any(|(_, a)| matches!(a, Aperture::RoundRect { .. }));
+
+    let mut s = header(layer, has_macro);
+    for (_, (code, a)) in &apertures {
+        s.push_str(&aperture_def(*code, a));
+    }
+    s.push_str("G04 APERTURE END LIST*\n");
+
+    // group flashes by aperture so the pen only switches when needed
+    for (key, (code, _)) in &apertures {
+        s.push_str(&format!("D{}*\n", code));
+        for p in &pads {
+            if &pad_aperture(p, expand).key() != key {
+                continue;
+            }
+            s.push_str(&format!("X{}Y{}D03*\n", gx(p.x), gy(p.y)));
+        }
+    }
+
+    // silkscreen: part outlines plus reference designators
+    if layer == Layer::Silk {
+        for fp in &pcb.footprints {
+            let (x0, y0, x1, y1) = fp.pad_bbox();
+            let pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)];
+            for i in 0..4 {
+                s.push_str(&format!(
+                    "X{}Y{}D02*\nX{}Y{}D01*\n",
+                    gx(pts[i].0), gy(pts[i].1), gx(pts[i + 1].0), gy(pts[i + 1].1)
+                ));
+            }
+        }
+        // 1 mm cap height, 0.15 mm stroke (matches the aperture above)
+        const CAP: f64 = 1.0;
+        for fp in &pcb.footprints {
+            let (x0, y0, x1, _) = fp.pad_bbox();
+            let tw = crate::silk_font::width(&fp.reference, CAP);
+            let tx = (x0 + x1) / 2.0 - tw / 2.0;
+            let ty = y0 - 1.45;
+            for (a, b) in crate::silk_font::strokes(&fp.reference, tx, ty, CAP) {
+                s.push_str(&format!(
+                    "X{}Y{}D02*\nX{}Y{}D01*\n",
+                    gx(a.0), gy(a.1), gx(b.0), gy(b.1)
+                ));
+            }
+        }
+    }
+
+    // board outline
+    if layer == Layer::Edge {
+        let (w, h) = (pcb.board.width, pcb.board.height);
+        let pts = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h), (0.0, 0.0)];
+        for i in 0..4 {
+            s.push_str(&format!(
+                "X{}Y{}D02*\nX{}Y{}D01*\n",
+                gx(pts[i].0), gy(pts[i].1), gx(pts[i + 1].0), gy(pts[i + 1].1)
+            ));
+        }
+    }
+
+    s.push_str("M02*\n");
+    s
+}
+
+pub fn layer_file(pcb: &PlacedBoard, layer: Layer) -> String {
+    render(pcb, layer)
+}
+
+pub fn layer_file_with(pcb: &PlacedBoard, layer: Layer, opts: &Opts) -> String {
+    render_with(pcb, layer, opts)
+}
+
+/// Excellon drill file, decimal millimetres.
+pub fn drill(pcb: &PlacedBoard) -> String {
+    // group holes by diameter, stable order
+    let mut tools: BTreeMap<u64, (usize, f64)> = BTreeMap::new();
+    let mut next = 1usize;
+    for fp in &pcb.footprints {
+        for p in &fp.pads {
+            if let Some(d) = p.drill {
+                let k = (d * 1000.0).round() as u64;
+                tools.entry(k).or_insert_with(|| {
+                    let t = (next, d);
+                    next += 1;
+                    t
+                });
+            }
+        }
+    }
+
+    let mut s = String::new();
+    s.push_str("M48\n");
+    s.push_str("; DRILL file generated by pcbk\n");
+    s.push_str("; FORMAT={-:-/ absolute / metric / decimal}\n");
+    s.push_str("FMAT,2\n");
+    s.push_str("METRIC\n");
+    for (_, (t, d)) in &tools {
+        s.push_str(&format!("T{}C{:.3}\n", t, d));
+    }
+    s.push_str("%\n");
+    s.push_str("G90\n");
+    s.push_str("G05\n");
+
+    for (k, (t, _)) in &tools {
+        s.push_str(&format!("T{}\n", t));
+        for fp in &pcb.footprints {
+            for p in &fp.pads {
+                if let Some(d) = p.drill {
+                    if ((d * 1000.0).round() as u64) == *k {
+                        s.push_str(&format!("X{:.3}Y{:.3}\n", p.x, -p.y));
+                    }
+                }
+            }
+        }
+    }
+    s.push_str("M30\n");
+    s
+}

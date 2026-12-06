@@ -1,0 +1,419 @@
+//! L0/L2 boundary: build and parse `.kicad_pcb`.
+//!
+//! Output targets KiCad 8 file format (version 20240108). We emit a known-good
+//! subset — layers, nets, footprints, pads, Edge.Cuts — and nothing else, so
+//! KiCad can open it and any board house can consume the export chain later.
+//!
+//! The parser is symmetric: `parse_board` reads our own output *and* arbitrary
+//! KiCad files, which is what lets `pcbk drc` audit a board someone else drew.
+
+use crate::footprint::{FootprintSpec, Layer, Pad, PadShape};
+use crate::model::{BoardSpec, Netlist};
+use crate::sexpr::{self, fmt_num};
+
+pub const FORMAT_VERSION: &str = "20240108";
+
+#[derive(Debug, Clone)]
+pub struct AbsPad {
+    pub number: String,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub shape: PadShape,
+    pub drill: Option<f64>,
+    /// index into `PlacedBoard.nets`; 0 means unconnected
+    pub net: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct PlacedFp {
+    pub reference: String,
+    pub value: String,
+    pub lib_name: String,
+    pub x: f64,
+    pub y: f64,
+    pub rot: f64,
+    pub layer: Layer,
+    pub pads: Vec<AbsPad>,
+}
+
+impl PlacedFp {
+    /// Axis-aligned bounds of all pads.
+    pub fn pad_bbox(&self) -> (f64, f64, f64, f64) {
+        let mut x0 = f64::MAX;
+        let mut y0 = f64::MAX;
+        let mut x1 = f64::MIN;
+        let mut y1 = f64::MIN;
+        for p in &self.pads {
+            x0 = x0.min(p.x - p.w / 2.0);
+            y0 = y0.min(p.y - p.h / 2.0);
+            x1 = x1.max(p.x + p.w / 2.0);
+            y1 = y1.max(p.y + p.h / 2.0);
+        }
+        (x0, y0, x1, y1)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PlacedBoard {
+    pub board: BoardSpec,
+    /// index 0 is always the empty net
+    pub nets: Vec<String>,
+    pub footprints: Vec<PlacedFp>,
+}
+
+impl PlacedBoard {
+    pub fn net_index(&self, name: &str) -> usize {
+        self.nets.iter().position(|n| n == name).unwrap_or(0)
+    }
+    pub fn pad_count(&self) -> usize {
+        self.footprints.iter().map(|f| f.pads.len()).sum()
+    }
+}
+
+fn rotate(x: f64, y: f64, deg: f64) -> (f64, f64) {
+    if deg == 0.0 {
+        return (x, y);
+    }
+    let r = deg.to_radians();
+    let (s, c) = (r.sin(), r.cos());
+    (x * c - y * s, x * s + y * c)
+}
+
+pub fn from_netlist(nl: &Netlist) -> PlacedBoard {
+    // stable net ordering: declaration order, index 0 reserved
+    let mut nets: Vec<String> = vec![String::new()];
+    for n in &nl.nets {
+        nets.push(n.name.clone());
+    }
+
+    let mut footprints = Vec::with_capacity(nl.parts.len());
+    for p in &nl.parts {
+        let pads = p
+            .spec
+            .pads()
+            .into_iter()
+            .map(|pad| {
+                let (dx, dy) = rotate(pad.x, pad.y, p.rot);
+                let net_name = nl.net_of(&p.reference, &pad.number).unwrap_or("");
+                let net = if net_name.is_empty() {
+                    0
+                } else {
+                    nets.iter().position(|n| n == net_name).unwrap_or(0)
+                };
+                AbsPad {
+                    number: pad.number,
+                    x: p.x + dx,
+                    y: p.y + dy,
+                    w: pad.w,
+                    h: pad.h,
+                    shape: pad.shape,
+                    drill: pad.drill,
+                    net,
+                }
+            })
+            .collect();
+        footprints.push(PlacedFp {
+            reference: p.reference.clone(),
+            value: p.value.clone(),
+            lib_name: p.spec.lib_name(),
+            x: p.x,
+            y: p.y,
+            rot: p.rot,
+            layer: p.layer,
+            pads,
+        });
+    }
+
+    PlacedBoard { board: nl.board.clone(), nets, footprints }
+}
+
+// ---------------------------------------------------------------- writing
+
+fn pad_shape_str(s: PadShape) -> &'static str {
+    match s {
+        PadShape::Rect => "rect",
+        PadShape::RoundRect => "roundrect",
+        PadShape::Circle => "circle",
+        PadShape::Oval => "oval",
+    }
+}
+
+fn escape(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+/// Board-level solder-mask clearance written into `setup`. Kept in one place so
+/// the file and the Gerber exporter cannot drift apart.
+pub const MASK_CLEARANCE: f64 = 0.05;
+
+pub fn to_kicad_pcb(b: &PlacedBoard) -> String {
+    to_kicad_pcb_with(b, MASK_CLEARANCE)
+}
+
+pub fn to_kicad_pcb_with(b: &PlacedBoard, mask_clearance: f64) -> String {
+    let mut o = String::with_capacity(16 * 1024);
+    o.push_str("(kicad_pcb\n");
+    o.push_str(&format!("  (version {})\n", FORMAT_VERSION));
+    o.push_str("  (generator \"pcbk\")\n");
+    o.push_str("  (generator_version \"0.1\")\n");
+    o.push_str("  (general\n");
+    o.push_str(&format!("    (thickness {})\n", fmt_num(b.board.thickness)));
+    o.push_str("  )\n");
+    o.push_str("  (paper \"A4\")\n");
+    // Full standard layer table for a 2-layer board. Mask and paste must be
+    // declared here or KiCad's exporter silently skips those layers even though
+    // pads reference them.
+    o.push_str("  (layers\n");
+    o.push_str("    (0 \"F.Cu\" signal)\n");
+    o.push_str("    (31 \"B.Cu\" signal)\n");
+    o.push_str("    (34 \"B.Paste\" user)\n");
+    o.push_str("    (35 \"F.Paste\" user)\n");
+    o.push_str("    (36 \"B.SilkS\" user \"B.Silkscreen\")\n");
+    o.push_str("    (37 \"F.SilkS\" user \"F.Silkscreen\")\n");
+    o.push_str("    (38 \"B.Mask\" user)\n");
+    o.push_str("    (39 \"F.Mask\" user)\n");
+    o.push_str("    (44 \"Edge.Cuts\" user)\n");
+    o.push_str("  )\n");
+    o.push_str("  (setup\n");
+    o.push_str(&format!(
+        "    (pad_to_mask_clearance {})\n",
+        crate::sexpr::fmt_num(mask_clearance)
+    ));
+    o.push_str("  )\n");
+
+    for (i, name) in b.nets.iter().enumerate() {
+        o.push_str(&format!("  (net {} \"{}\")\n", i, escape(name)));
+    }
+
+    for fp in &b.footprints {
+        o.push_str(&format!("  (footprint \"{}\"\n", escape(&fp.lib_name)));
+        o.push_str(&format!("    (layer \"{}\")\n", fp.layer.as_str()));
+        o.push_str(&format!("    (at {} {}{})\n", fmt_num(fp.x), fmt_num(fp.y), if fp.rot == 0.0 { String::new() } else { format!(" {}", fmt_num(fp.rot)) }));
+        let smd = fp.pads.iter().all(|p| p.drill.is_none());
+        o.push_str(&format!("    (attr {})\n", if smd { "smd" } else { "through_hole" }));
+        // Silkscreen must clear the copper. KiCad's own DRC flags
+        // `silk_over_copper` when a reference sits on a pad, so the ref is
+        // placed just outside the pad bounding box (in footprint-local coords),
+        // with a 1.2 mm margin for the 1 mm glyph height.
+        let (bbox_x0, bbox_y0, bbox_x1, bbox_y1) = fp.pad_bbox();
+        let ref_y = (bbox_y0 - fp.y) - 1.2;
+        let val_y = (bbox_y1 - fp.y) + 1.2;
+        o.push_str(&format!(
+            "    (property \"Reference\" \"{}\"\n      (at {} {} 0)\n      (layer \"{}\")\n      (effects (font (size 1 1) (thickness 0.15)))\n    )\n",
+            escape(&fp.reference),
+            fmt_num((bbox_x0 + bbox_x1) / 2.0 - fp.x),
+            fmt_num(ref_y),
+            fp.layer.silk()
+        ));
+        o.push_str(&format!(
+            "    (property \"Value\" \"{}\"\n      (at {} {} 0)\n      (layer \"{}\")\n      (effects (font (size 1 1) (thickness 0.15)))\n    )\n",
+            escape(&fp.value),
+            fmt_num((bbox_x0 + bbox_x1) / 2.0 - fp.x),
+            fmt_num(val_y),
+            fp.layer.fab()
+        ));
+        // Same body outline as the exported .kicad_mod, so KiCad's
+        // `lib_footprint_mismatch` check stays quiet.
+        o.push_str(&format!(
+            "    (fp_rect (start {} {}) (end {} {}) (stroke (width 0.1) (type solid)) (fill none) (layer \"F.Fab\"))\n",
+            fmt_num(bbox_x0 - fp.x), fmt_num(bbox_y0 - fp.y),
+            fmt_num(bbox_x1 - fp.x), fmt_num(bbox_y1 - fp.y)
+        ));
+        for pad in &fp.pads {
+            write_pad_net(pad, (fp.x, fp.y), &b.nets, &mut o);
+        }
+        o.push_str("  )\n");
+    }
+
+    // board outline
+    let (w, h) = (b.board.width, b.board.height);
+    let pts = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h), (0.0, 0.0)];
+    for i in 0..4 {
+        o.push_str(&format!(
+            "  (gr_line (start {} {}) (end {} {}) (stroke (width 0.1) (type solid)) (layer \"Edge.Cuts\"))\n",
+            fmt_num(pts[i].0), fmt_num(pts[i].1),
+            fmt_num(pts[i + 1].0), fmt_num(pts[i + 1].1)
+        ));
+    }
+
+    o.push_str(")\n");
+    o
+}
+
+fn write_pad_net(p: &AbsPad, origin: (f64, f64), nets: &[String], out: &mut String) {
+    let (ox, oy) = origin;
+    out.push_str("    (pad ");
+    out.push_str(&format!("\"{}\" ", p.number));
+    match p.drill {
+        Some(d) => {
+            out.push_str(&format!("thru_hole {} ", pad_shape_str(p.shape)));
+            out.push_str(&format!("(at {} {}) ", fmt_num(p.x - ox), fmt_num(p.y - oy)));
+            out.push_str(&format!("(size {} {}) ", fmt_num(p.w), fmt_num(p.h)));
+            out.push_str(&format!("(drill {}) ", fmt_num(d)));
+            out.push_str("(layers \"*.Cu\" \"*.Mask\") ");
+        }
+        None => {
+            out.push_str(&format!("smd {} ", pad_shape_str(p.shape)));
+            out.push_str(&format!("(at {} {}) ", fmt_num(p.x - ox), fmt_num(p.y - oy)));
+            out.push_str(&format!("(size {} {}) ", fmt_num(p.w), fmt_num(p.h)));
+            out.push_str("(layers \"F.Cu\" \"F.Paste\" \"F.Mask\") ");
+            if p.shape == PadShape::RoundRect {
+                out.push_str("(roundrect_rratio 0.25) ");
+            }
+        }
+    }
+    if p.net > 0 && p.net < nets.len() {
+        out.push_str(&format!("(net {} \"{}\")", p.net, escape(&nets[p.net])));
+    }
+    out.push_str(")\n");
+}
+
+// ---------------------------------------------------------------- parsing
+
+pub fn parse_board(src: &str) -> Result<PlacedBoard, String> {
+    let root = sexpr::parse(src).map_err(|e| e.to_string())?;
+    if root.head() != Some("kicad_pcb") {
+        return Err("not a kicad_pcb file (missing top-level `kicad_pcb`)".into());
+    }
+
+    // nets: index by declared number
+    let mut nets: Vec<String> = Vec::new();
+    for n in root.children("net") {
+        let idx = n.arg(1).and_then(|s| s.as_atom()).and_then(|s| s.parse::<usize>().ok());
+        let name = n.arg_str(2).unwrap_or("");
+        if let Some(i) = idx {
+            if nets.len() <= i {
+                nets.resize(i + 1, String::new());
+            }
+            nets[i] = name.to_string();
+        }
+    }
+    if nets.is_empty() {
+        nets.push(String::new());
+    }
+
+    let thickness = root
+        .child("general")
+        .and_then(|g| g.child("thickness"))
+        .and_then(|t| t.arg_f64(1))
+        .unwrap_or(1.6);
+
+    let mut footprints = Vec::new();
+    for fp in root.children("footprint").into_iter().chain(root.children("module")) {
+        let lib_name = fp.arg_str(1).unwrap_or("unknown").to_string();
+        let layer = match fp
+            .child("layer")
+            .and_then(|l| l.arg_str(1))
+            .unwrap_or("F.Cu")
+        {
+            "B.Cu" => Layer::Back,
+            _ => Layer::Front,
+        };
+        let at = fp.child("at");
+        let x = at.and_then(|a| a.arg_f64(1)).unwrap_or(0.0);
+        let y = at.and_then(|a| a.arg_f64(2)).unwrap_or(0.0);
+        let rot = at.and_then(|a| a.arg_f64(3)).unwrap_or(0.0);
+
+        let mut reference = String::from("?");
+        let mut value = String::new();
+        // KiCad 8+: `(property "Reference" "R1" ...)`; KiCad 6/7: `(fp_text reference "R1")`.
+        for p in fp.children("property") {
+            match p.arg_str(1) {
+                Some("Reference") => reference = p.arg_str(2).unwrap_or("?").to_string(),
+                Some("Value") => value = p.arg_str(2).unwrap_or("").to_string(),
+                _ => {}
+            }
+        }
+        for t in fp.children("fp_text") {
+            match t.arg_str(1) {
+                Some("reference") => reference = t.arg_str(2).unwrap_or("?").to_string(),
+                Some("value") => value = t.arg_str(2).unwrap_or("").to_string(),
+                _ => {}
+            }
+        }
+
+        let mut pads = Vec::new();
+        for p in fp.children("pad") {
+            let number = p.arg_str(1).unwrap_or("").to_string();
+            let shape = match p.arg_str(3).unwrap_or("rect") {
+                "circle" => PadShape::Circle,
+                "oval" => PadShape::Oval,
+                "roundrect" => PadShape::RoundRect,
+                _ => PadShape::Rect,
+            };
+            let pat = p.child("at");
+            let px = pat.and_then(|a| a.arg_f64(1)).unwrap_or(0.0);
+            let py = pat.and_then(|a| a.arg_f64(2)).unwrap_or(0.0);
+            let (dx, dy) = rotate(px, py, rot);
+            let size = p.child("size");
+            let w = size.and_then(|s| s.arg_f64(1)).unwrap_or(0.0);
+            let h = size.and_then(|s| s.arg_f64(2)).unwrap_or(0.0);
+            let drill = p.child("drill").and_then(|d| d.arg_f64(1));
+            let net = p
+                .child("net")
+                .and_then(|n| n.arg(1))
+                .and_then(|s| s.as_atom())
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(0);
+            pads.push(AbsPad {
+                number,
+                x: x + dx,
+                y: y + dy,
+                w,
+                h,
+                shape,
+                drill,
+                net,
+            });
+        }
+        footprints.push(PlacedFp { reference, value, lib_name, x, y, rot, layer, pads });
+    }
+
+    // board extents from Edge.Cuts
+    let mut w: f64 = 0.0;
+    let mut h: f64 = 0.0;
+    for l in root.children("gr_line") {
+        if l.child("layer").and_then(|x| x.arg_str(1)) != Some("Edge.Cuts") {
+            continue;
+        }
+        for key in ["start", "end"] {
+            if let Some(pt) = l.child(key) {
+                w = w.max(pt.arg_f64(1).unwrap_or(0.0));
+                h = h.max(pt.arg_f64(2).unwrap_or(0.0));
+            }
+        }
+    }
+
+    Ok(PlacedBoard {
+        board: BoardSpec { width: w, height: h, thickness, corner_r: 0.0 },
+        nets,
+        footprints,
+    })
+}
+
+/// Convenience for tests: round-trip through text and compare structural counts.
+pub fn roundtrip_ok(b: &PlacedBoard) -> Result<(), String> {
+    let txt = to_kicad_pcb(b);
+    let back = parse_board(&txt)?;
+    if back.footprints.len() != b.footprints.len() {
+        return Err(format!(
+            "footprint count mismatch: wrote {}, read {}",
+            b.footprints.len(),
+            back.footprints.len()
+        ));
+    }
+    if back.pad_count() != b.pad_count() {
+        return Err(format!(
+            "pad count mismatch: wrote {}, read {}",
+            b.pad_count(),
+            back.pad_count()
+        ));
+    }
+    Ok(())
+}
+
+/// Unused import guard: keep FootprintSpec referenced for future custom spec IO.
+#[allow(dead_code)]
+fn _keep(_: &FootprintSpec, _: &Pad) {}

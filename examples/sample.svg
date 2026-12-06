@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="380" viewBox="0 0 480 380">
+<rect width="100%" height="100%" fill="#0d1117"/>
+<g transform="translate(40.00,40.00) scale(10)">
+<rect x="0" y="0" width="40" height="30" rx="1.5" fill="#0f4d3a" stroke="#2ea043" stroke-width="0.1"/>
+<rect x="16.75" y="25.2015" width="1.1" height="0.7985" rx="0.199625" fill="#d29922"/>
+<rect x="16.75" y="23.9315" width="1.1" height="0.7985" rx="0.199625" fill="#d29922"/>
+<rect x="16.75" y="22.6615" width="1.1" height="0.7985" rx="0.199625" fill="#d29922"/>
+<rect x="16.75" y="21.3915" width="1.1" height="0.7985" rx="0.199625" fill="#d29922"/>
+<rect x="22.15" y="21.3915" width="1.1" height="0.7985" rx="0.199625" fill="#d29922"/>
+<rect x="22.15" y="22.6615" width="1.1" height="0.7985" rx="0.199625" fill="#d29922"/>
+<rect x="22.15" y="23.9315" width="1.1" height="0.7985" rx="0.199625" fill="#d29922"/>
+<rect x="22.15" y="25.2015" width="1.1" height="0.7985" rx="0.199625" fill="#d29922"/>
+<rect x="25.154" y="5.557" width="0.8" height="0.95" rx="0.2" fill="#d29922"/>
+<rect x="26.704" y="5.557" width="0.8" height="0.95" rx="0.2" fill="#d29922"/>
+<rect x="29.004" y="5.557" width="0.8" height="0.95" rx="0.2" fill="#d29922"/>
+<rect x="30.554" y="5.557" width="0.8" height="0.95" rx="0.2" fill="#d29922"/>
+<rect x="5.5" y="5.557" width="0.8" height="0.95" rx="0.2" fill="#d29922"/>
+<rect x="7.05" y="5.557" width="0.8" height="0.95" rx="0.2" fill="#d29922"/>
+<rect x="9.35" y="5.557" width="0.8" height="0.95" rx="0.2" fill="#d29922"/>
+<rect x="10.9" y="5.557" width="0.8" height="0.95" rx="0.2" fill="#d29922"/>
+<circle cx="17.812" cy="7.302" r="0.762" fill="#e3b341"/>
+<circle cx="20.352" cy="7.302" r="0.762" fill="#e3b341"/>
+<circle cx="22.892" cy="7.302" r="0.762" fill="#e3b341"/>
+<circle cx="17.812" cy="4.762" r="0.762" fill="#e3b341"/>
+<circle cx="20.352" cy="4.762" r="0.762" fill="#e3b341"/>
+<circle cx="22.892" cy="4.762" r="0.762" fill="#e3b341"/>
+<rect x="13.2" y="5.557" width="0.8" height="0.95" rx="0.2" fill="#d29922"/>
+<rect x="14.75" y="5.557" width="0.8" height="0.95" rx="0.2" fill="#d29922"/>
+<rect x="32.854" y="5.557" width="0.8" height="0.95" rx="0.2" fill="#d29922"/>
+<rect x="34.404" y="5.557" width="0.8" height="0.95" rx="0.2" fill="#d29922"/>
+<circle cx="17.812" cy="7.302" r="0.4064" fill="#0d1117"/>
+<circle cx="20.352" cy="7.302" r="0.4064" fill="#0d1117"/>
+<circle cx="22.892" cy="7.302" r="0.4064" fill="#0d1117"/>
+<circle cx="17.812" cy="4.762" r="0.4064" fill="#0d1117"/>
+<circle cx="20.352" cy="4.762" r="0.4064" fill="#0d1117"/>
+<circle cx="22.892" cy="4.762" r="0.4064" fill="#0d1117"/>
+<text x="20" y="20.5915" font-family="monospace" font-size="1.6" fill="#e6edf3" text-anchor="middle">U1</text>
+<text x="26.329" y="4.757" font-family="monospace" font-size="1.6" fill="#e6edf3" text-anchor="middle">R1</text>
+<text x="30.179" y="4.757" font-family="monospace" font-size="1.6" fill="#e6edf3" text-anchor="middle">R2</text>
+<text x="6.675" y="4.757" font-family="monospace" font-size="1.6" fill="#e6edf3" text-anchor="middle">C1</text>
+<text x="10.525" y="4.757" font-family="monospace" font-size="1.6" fill="#e6edf3" text-anchor="middle">C2</text>
+<text x="20.352" y="3.2" font-family="monospace" font-size="1.6" fill="#e6edf3" text-anchor="middle">J1</text>
+<text x="14.375" y="4.757" font-family="monospace" font-size="1.6" fill="#e6edf3" text-anchor="middle">D1</text>
+<text x="34.029" y="4.757" font-family="monospace" font-size="1.6" fill="#e6edf3" text-anchor="middle">R3</text>
+<text x="39.5" y="29.5" font-family="monospace" font-size="1.4" fill="#8b949e" text-anchor="end">40 x 30 mm</text>
+</g>
+</svg>
