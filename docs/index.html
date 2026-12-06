@@ -1,0 +1,512 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>pcbk — netlist to fab-ready board</title>
+<meta name="description" content="Headless, deterministic PCB builder. Text netlist in, fab-ready KiCad board out. 955 KB, zero dependencies.">
+<style>
+  :root{
+    --bg:#08090a;
+    --panel:#0c0d0f;
+    --fg:#f2f5f8;
+    --dim:#8a919b;
+    --faint:#4b5058;
+    --line:#1b1e23;
+    --gold:#d8b36a;
+    --gold-dim:#8a7440;
+    --cool:#dfe9f5;
+    --glow:rgba(216,179,106,.28);
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",Helvetica,Arial,sans-serif;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html{-webkit-text-size-adjust:100%}
+  body{
+    background:var(--bg);color:var(--fg);font-family:var(--sans);
+    line-height:1.6;letter-spacing:.01em;
+    background-image:
+      linear-gradient(rgba(255,255,255,.022) 1px,transparent 1px),
+      linear-gradient(90deg,rgba(255,255,255,.022) 1px,transparent 1px);
+    background-size:64px 64px;
+  }
+  ::selection{background:var(--gold);color:#08090a}
+  a{color:inherit;text-decoration:none}
+  .wrap{max-width:1120px;margin:0 auto;padding:0 28px}
+
+  /* ---------- lang ---------- */
+  html[data-lang="zh"] .en{display:none!important}
+  html[data-lang="en"] .zh{display:none!important}
+
+  /* ---------- top ---------- */
+  header{
+    position:sticky;top:0;z-index:20;
+    background:rgba(8,9,10,.82);backdrop-filter:blur(14px);
+    border-bottom:1px solid var(--line);
+  }
+  .top{display:flex;align-items:center;justify-content:space-between;height:56px}
+  .mark{font-family:var(--mono);font-size:15px;letter-spacing:.09em;color:var(--fg)}
+  .mark b{color:var(--gold);font-weight:400}
+  .top nav{display:flex;align-items:center;gap:22px;font-size:13px;color:var(--dim)}
+  .top nav a:hover{color:var(--fg)}
+  #lang{
+    font-family:var(--mono);font-size:12px;letter-spacing:.1em;
+    background:transparent;color:var(--dim);border:1px solid var(--line);
+    padding:5px 10px;cursor:pointer;transition:.18s;
+  }
+  #lang:hover{color:var(--gold);border-color:var(--gold-dim);box-shadow:0 0 14px -4px var(--glow)}
+
+  /* ---------- hero ---------- */
+  .hero{padding:104px 0 72px;border-bottom:1px solid var(--line);position:relative}
+  .hero:after{
+    content:"";position:absolute;left:50%;top:0;width:1px;height:100%;
+    background:linear-gradient(180deg,transparent,rgba(216,179,106,.18),transparent);
+    display:none;
+  }
+  .eyebrow{
+    font-family:var(--mono);font-size:12px;letter-spacing:.22em;
+    color:var(--gold);text-transform:uppercase;margin-bottom:26px;
+  }
+  h1{
+    font-size:clamp(3.4rem,9vw,7.2rem);line-height:.92;
+    letter-spacing:-.045em;font-weight:600;margin-bottom:34px;
+  }
+  h1 .thin{color:var(--faint)}
+  .lede{font-size:clamp(1rem,2vw,1.22rem);color:var(--dim);max-width:640px;line-height:1.7}
+  .lede strong{color:var(--fg);font-weight:500}
+  .flow{
+    font-family:var(--mono);font-size:13px;color:var(--dim);
+    margin-top:38px;white-space:pre;overflow-x:auto;line-height:1.9;
+    border-left:1px solid var(--gold-dim);padding-left:18px;
+  }
+  .flow .g{color:var(--gold)}
+
+  .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:1px;background:var(--line);margin-top:56px;border:1px solid var(--line)}
+  .stat{background:var(--panel);padding:22px 20px}
+  .stat .n{font-family:var(--mono);font-size:26px;color:var(--fg);letter-spacing:-.02em}
+  .stat .n em{font-style:normal;color:var(--gold);font-size:15px;margin-left:2px}
+  .stat .k{font-size:12px;color:var(--faint);margin-top:6px;letter-spacing:.04em}
+
+  .cta{display:flex;gap:14px;margin-top:44px;flex-wrap:wrap}
+  .btn{
+    font-family:var(--mono);font-size:13px;letter-spacing:.06em;
+    padding:12px 22px;border:1px solid var(--line);color:var(--dim);
+    transition:.2s;display:inline-block;
+  }
+  .btn:hover{color:var(--fg);border-color:var(--gold-dim);box-shadow:0 0 24px -8px var(--glow)}
+  .btn.primary{background:var(--gold);color:#08090a;border-color:var(--gold)}
+  .btn.primary:hover{box-shadow:0 0 30px -6px var(--glow);color:#08090a}
+
+  /* ---------- sections ---------- */
+  section{padding:88px 0;border-bottom:1px solid var(--line)}
+  .h2{
+    font-family:var(--mono);font-size:12px;letter-spacing:.22em;color:var(--gold);
+    text-transform:uppercase;margin-bottom:20px;
+  }
+  h2{font-size:clamp(1.6rem,3.4vw,2.4rem);letter-spacing:-.03em;font-weight:600;margin-bottom:18px}
+  .sub{color:var(--dim);max-width:660px;margin-bottom:46px;font-size:15px}
+
+  /* code */
+  .code{
+    position:relative;background:#05060700;border:1px solid var(--line);
+    border-left:2px solid var(--gold-dim);padding:22px 24px;overflow-x:auto;
+    margin:0 0 18px;
+  }
+  .code pre{font-family:var(--mono);font-size:13px;line-height:1.85;color:var(--cool);white-space:pre}
+  .code .c{color:var(--faint)}
+  .code .g{color:var(--gold)}
+  .out{font-family:var(--mono);font-size:12.5px;line-height:1.8;color:var(--dim);padding:0 24px;margin:-6px 0 18px}
+
+  /* cards */
+  .grid{display:grid;gap:1px;background:var(--line);border:1px solid var(--line)}
+  .g3{grid-template-columns:repeat(3,1fr)}
+  .g2{grid-template-columns:repeat(2,1fr)}
+  .card{background:var(--panel);padding:28px 26px;transition:.22s;position:relative}
+  .card:hover{background:#0f1114}
+  .card:hover:after{
+    content:"";position:absolute;left:0;top:0;bottom:0;width:1px;background:var(--gold);
+    box-shadow:0 0 16px 0 var(--glow);
+  }
+  .card .ico{font-family:var(--mono);font-size:11px;color:var(--gold);letter-spacing:.14em;margin-bottom:14px}
+  .card h3{font-size:16px;font-weight:600;margin-bottom:10px;letter-spacing:-.01em}
+  .card p{font-size:13.5px;color:var(--dim);line-height:1.72}
+  .card p code{font-family:var(--mono);font-size:12.5px;color:var(--cool);background:#15181c;padding:1px 5px}
+
+  /* table */
+  table{width:100%;border-collapse:collapse;font-size:13.5px}
+  th,td{text-align:left;padding:13px 16px;border-bottom:1px solid var(--line)}
+  th{font-family:var(--mono);font-size:11px;letter-spacing:.14em;color:var(--faint);text-transform:uppercase;font-weight:400}
+  td{color:var(--dim)}
+  td:first-child{color:var(--fg)}
+  td.num{font-family:var(--mono);color:var(--cool)}
+  tr:last-child td{border-bottom:0}
+  .tablebox{border:1px solid var(--line);overflow-x:auto}
+
+  /* gallery */
+  .gallery{display:grid;grid-template-columns:repeat(4,1fr);gap:1px;background:var(--line);border:1px solid var(--line)}
+  figure{background:var(--panel);margin:0;overflow:hidden}
+  figure img{width:100%;height:210px;object-fit:contain;display:block;background:#060708;padding:10px;transition:.3s}
+  figure:hover img{transform:scale(1.02)}
+  figcaption{
+    font-family:var(--mono);font-size:11px;color:var(--faint);
+    padding:11px 14px;border-top:1px solid var(--line);letter-spacing:.03em;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+
+  /* build steps */
+  .steps{counter-reset:s;display:grid;gap:0}
+  .step{
+    display:grid;grid-template-columns:64px 1fr;gap:20px;
+    padding:26px 0;border-bottom:1px solid var(--line);align-items:start;
+  }
+  .step:last-child{border-bottom:0}
+  .step:before{
+    counter-increment:s;content:counter(s,decimal-leading-zero);
+    font-family:var(--mono);font-size:12px;color:var(--gold-dim);padding-top:4px;
+  }
+  .step h3{font-size:15px;font-weight:600;margin-bottom:6px}
+  .step p{font-size:13.5px;color:var(--dim)}
+  .step code{font-family:var(--mono);font-size:12.5px;color:var(--cool)}
+
+  /* quote / note */
+  .note{
+    border:1px solid var(--line);border-left:2px solid var(--gold-dim);
+    padding:22px 26px;color:var(--dim);font-size:14px;line-height:1.75;background:var(--panel);
+  }
+  .note strong{color:var(--fg);font-weight:500}
+
+  /* footer */
+  footer{padding:60px 0 80px;color:var(--faint);font-size:12.5px;font-family:var(--mono)}
+  footer .row{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap}
+  footer a:hover{color:var(--gold)}
+
+  @media(max-width:900px){
+    .stats{grid-template-columns:repeat(2,1fr)}
+    .g3,.g2{grid-template-columns:1fr}
+    .gallery{grid-template-columns:repeat(2,1fr)}
+    .hero{padding:72px 0 56px}
+    section{padding:64px 0}
+    figure img{height:260px}
+  }
+  @media(max-width:560px){
+    .flow{font-size:11px}
+    .gallery{grid-template-columns:1fr}
+    figure img{height:240px}
+    .step{grid-template-columns:36px 1fr;gap:12px}
+    .top nav{gap:12px;font-size:12px}
+    .top nav a:not([target]){display:none}
+    .top nav{gap:10px}
+  }
+  @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap top">
+    <span class="mark">pc<b>b</b>k</span>
+    <nav>
+      <a href="#why" class="zh">为什么</a><a href="#why" class="en">Why</a>
+      <a href="#start" class="zh">上手</a><a href="#start" class="en">Start</a>
+      <a href="#how" class="zh">怎么做</a><a href="#how" class="en">How</a>
+      <a href="#numbers" class="zh">数据</a><a href="#numbers" class="en">Data</a>
+      <a href="https://github.com/qdsang/pcbk" target="_blank" rel="noopener">GitHub&nbsp;↗</a>
+      <button id="lang" aria-label="switch language">EN</button>
+    </nav>
+  </div>
+</header>
+
+<div class="wrap">
+
+  <section class="hero" style="border-bottom:1px solid var(--line)">
+    <div class="eyebrow">headless pcb build tool</div>
+    <h1>netlist in.<br><span class="thin">board out.</span></h1>
+
+    <p class="lede zh">
+      一份文本网表进，一块能投板的 KiCad 板子出。<strong>无界面、无依赖、同输入同输出。</strong>
+      单个二进制 955 KB，不需要装 KiCad 就能建板、查规则、出制造文件。
+    </p>
+    <p class="lede en">
+      A text netlist goes in, a fab-ready KiCad board comes out.
+      <strong>No GUI, no dependencies, same input same bytes.</strong>
+      955 KB single binary — build, check rules and emit fabrication files without installing KiCad.
+    </p>
+
+    <div class="flow">netlist.nl <span class="g">──▶</span> place <span class="g">──▶</span> .kicad_pcb <span class="g">──▶</span> DRC <span class="g">──▶</span> gerber + drill + bom + pos
+           <span class="g">└──▶</span> .kicad_sch  (schematic + ERC)</div>
+
+    <div class="stats">
+      <div class="stat"><div class="n">955<em> KB</em></div><div class="k zh">二进制体积</div><div class="k en">binary size</div></div>
+      <div class="stat"><div class="n">0.000<em> mm</em></div><div class="k zh">封装对官方库偏差</div><div class="k en">footprint deviation</div></div>
+      <div class="stat"><div class="n">3.6<em> ms</em></div><div class="k zh">8 器件出板</div><div class="k en">8-part build</div></div>
+      <div class="stat"><div class="n">0</div><div class="k zh">KiCad DRC 违规</div><div class="k en">KiCad DRC violations</div></div>
+    </div>
+
+    <div class="cta">
+      <a class="btn primary" href="https://github.com/qdsang/pcbk/releases" target="_blank" rel="noopener">
+        <span class="zh">下载 v0.1.0</span><span class="en">Download v0.1.0</span>
+      </a>
+      <a class="btn" href="https://github.com/qdsang/pcbk" target="_blank" rel="noopener">
+        <span class="zh">看源码</span><span class="en">Source</span>
+      </a>
+    </div>
+  </section>
+
+  <!-- why -->
+  <section id="why">
+    <div class="h2">01 / why</div>
+    <h2 class="zh">机器要的不是界面，是判定</h2>
+    <h2 class="en">Machines don't need a GUI. They need a verdict.</h2>
+    <p class="sub zh">
+      EDA 的安装包是几百 MB 到几 GB，还要 license、还要窗口。但一块板子能不能造，取决于三件很朴素的事。
+    </p>
+    <p class="sub en">
+      EDA installers run from hundreds of megabytes to gigabytes, plus licenses and windows.
+      Whether a board can actually be fabricated comes down to three unglamorous questions.
+    </p>
+
+    <div class="grid g3">
+      <div class="card">
+        <div class="ico">01</div>
+        <h3 class="zh">格式能不能被接受</h3><h3 class="en">Will the format be accepted</h3>
+        <p class="zh">KiCad 能打开、板厂能读。Gerber 与钻孔逐对象对齐官方导出器，不是"看起来差不多"。</p>
+        <p class="en">KiCad opens it, the fab reads it. Gerber and drill match the official exporter object by object, not "close enough".</p>
+      </div>
+      <div class="card">
+        <div class="ico">02</div>
+        <h3 class="zh">工艺是不是做得出来</h3><h3 class="en">Can it be manufactured</h3>
+        <p class="zh">焊盘间距、板边距、环宽、孔径、阻焊开窗——每条都是可判定的数字，不是感觉。</p>
+        <p class="en">Clearance, edge distance, annular ring, drill size, mask expansion — every one is a decidable number, not a feeling.</p>
+      </div>
+      <div class="card">
+        <div class="ico">03</div>
+        <h3 class="zh">是不是同输入同输出</h3><h3 class="en">Is it reproducible</h3>
+        <p class="zh">两次构建 sha256 一致，输出能进 git、能 diff、能当 CI 门禁。时间戳固定，浮点不抖。</p>
+        <p class="en">Two builds, one sha256. Output goes into git, diffs cleanly, works as a CI gate. Timestamps fixed, floats stable.</p>
+      </div>
+    </div>
+
+    <div class="note" style="margin-top:26px">
+      <strong class="zh">它不是 KiCad 的替代品。</strong><strong class="en">This is not a KiCad replacement.</strong>
+      <span class="zh">渲染、拖拽、推挤布线全部砍掉了。它是 KiCad 前面那道确定性门禁——过了这道门，才值得打开 GUI 精修。</span>
+      <span class="en">Rendering, dragging and push-and-shove routing are all cut. It is the deterministic gate in front of KiCad: get through it, then open the GUI to polish.</span>
+    </div>
+  </section>
+
+  <!-- start -->
+  <section id="start">
+    <div class="h2">02 / start</div>
+    <h2 class="zh">三十秒</h2><h2 class="en">Thirty seconds</h2>
+    <p class="sub zh">四个平台的预编译包在 Releases，解压即用。想自己编，Rust 1.70+，无系统依赖，编译三十秒。</p>
+    <p class="sub en">Prebuilt binaries for four platforms live in Releases — unzip and run. Or build it yourself: Rust 1.70+, no system deps, thirty seconds.</p>
+
+    <div class="code"><pre><span class="c"># download &amp; verify</span>
+sha256sum -c SHA256SUMS
+tar xzf pcbk-v0.1.0-linux-x86_64.tar.gz
+./pcbk -V
+<span class="g">pcbk 0.1.0</span>
+
+<span class="c"># netlist → board, with self-check</span>
+./pcbk build examples/sample.nl -o out.kicad_pcb --drc</pre></div>
+    <div class="out">built out.kicad_pcb&nbsp; 8 parts / 26 pads / 8 nets&nbsp; 8170 bytes&nbsp; 3.6 ms<br>
+DRC&nbsp; parts=8 pads=26 nets=8&nbsp; rules: clearance=0.15 edge=0.3 annular=0.13 drill=0.2<br>
+<span style="color:#d8b36a">RESULT: PASS (0 violations)</span></div>
+
+    <div class="code"><pre><span class="c"># the netlist itself — plain text, diffable, reviewable</span>
+board 40 30 1.6 r3
+part U1 STM32G071 soic:8:p1.27:w5.4:l0.5
+part R1 10k 0603
+part C1 100nF 0603 @ 24 9 90
+net GND U1.4 C1.2 J1.2
+net SWDIO U1.2 J1.3</pre></div>
+  </section>
+
+  <!-- how -->
+  <section id="how">
+    <div class="h2">03 / how</div>
+    <h2 class="zh">它到底算了什么</h2><h2 class="en">What it actually computes</h2>
+    <p class="sub zh">没有一处调用 KiCad。铺铜、热焊盘、Gerber、SVG、坐标文件，全是自己算的几何。</p>
+    <p class="sub en">Not a single call into KiCad. Copper pour, thermal reliefs, Gerber, SVG, pick-and-place — all geometry computed here.</p>
+
+    <div class="grid g2">
+      <div class="card">
+        <div class="ico">footprint</div>
+        <h3 class="zh">封装是算出来的，不是查库</h3><h3 class="en">Footprints are computed, not looked up</h3>
+        <p class="zh">给参数就按 IPC-7351 现算 land pattern。六种封装（2–32 脚）对 <code>kicad-footprints</code> 8.0.9 逐脚比对，最大偏差 <code>0.000 mm</code>。</p>
+        <p class="en">Feed it parameters, it derives the land pattern per IPC-7351. Six footprints (2–32 pins) compared pin by pin against <code>kicad-footprints</code> 8.0.9: max deviation <code>0.000 mm</code>.</p>
+      </div>
+      <div class="card">
+        <div class="ico">pour</div>
+        <h3 class="zh">铺铜自己算，打开就带铜</h3><h3 class="en">Copper pour computed in-process</h3>
+        <p class="zh">0.2mm 栅格布尔 + 0.14mm Douglas-Peucker 简化，写进 <code>filled_polygon</code>。GND 焊盘带四向热焊盘辐条，孤岛自动挖掉。</p>
+        <p class="en">0.2 mm grid booleans plus 0.14 mm Douglas-Peucker, written into <code>filled_polygon</code>. GND pads get four-way thermal spokes, islands are cut automatically.</p>
+      </div>
+      <div class="card">
+        <div class="ico">gerber</div>
+        <h3 class="zh">七层 Gerber + 钻孔，逐对象对账</h3><h3 class="en">Seven Gerber layers, reconciled per object</h3>
+        <p class="zh">同一块板，官方导出器与 pcbk 的 26/26、6/6、8/8 对象坐标与孔径完全一致。阻焊膨胀、圆角焊盘光圈宏都对齐。</p>
+        <p class="en">Same board, official exporter vs pcbk: 26/26, 6/6, 8/8 objects — coordinates and apertures identical. Mask expansion and rounded-pad macros line up too.</p>
+      </div>
+      <div class="card">
+        <div class="ico">schematic</div>
+        <h3 class="zh">原理图是产物，不是输入</h3><h3 class="en">The schematic is an output</h3>
+        <p class="zh">只画网表里真正用到的引脚——QFP-48 用了 19 个脚就画 19 脚。多页自动分页，跨页用 global label，导出的网表与输入一字不差。</p>
+        <p class="en">Only pins the netlist actually uses — a QFP-48 with 19 connected pins draws as a 19-pin box. Auto paging, global labels across pages, exported netlist matches input exactly.</p>
+      </div>
+      <div class="card">
+        <div class="ico">drc</div>
+        <h3 class="zh">规则引擎，正反例都验过</h3><h3 class="en">A rule engine with positive and negative tests</h3>
+        <p class="zh">0.1mm 间距用例 pcbk 报 <code>0.100</code>，KiCad 报 <code>0.1000 mm</code>。合规板两边都是 0。自检脚本里也有必报的反例，防止规则永远通过。</p>
+        <p class="en">On the 0.1 mm case pcbk reports <code>0.100</code>, KiCad <code>0.1000 mm</code>. Clean boards: zero on both. The self-check includes a case that must fail, so rules can't silently always pass.</p>
+      </div>
+      <div class="card">
+        <div class="ico">mcp</div>
+        <h3 class="zh">四个工具，schema 3 KB</h3><h3 class="en">Four tools, 3 KB of schema</h3>
+        <p class="zh"><code>pcb_build</code> / <code>pcb_drc</code> / <code>pcb_inspect</code> / <code>pcb_export</code>，stdio JSON-RPC。工具面跟着二进制走，改代码就得改它，不会漂移。</p>
+        <p class="en"><code>pcb_build</code> / <code>pcb_drc</code> / <code>pcb_inspect</code> / <code>pcb_export</code> over stdio JSON-RPC. The tool surface ships with the binary, so it cannot drift.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- gallery -->
+  <section id="shots">
+    <div class="h2">04 / output</div>
+    <h2 class="zh">它生成的东西</h2><h2 class="en">What comes out</h2>
+    <p class="sub zh">全部由 pcbk 生成，KiCad 只用来渲染上图。</p>
+    <p class="sub en">All generated by pcbk. KiCad was used only to render these images.</p>
+
+    <div class="gallery">
+      <figure><img src="./sample_board.png" alt="8-part sample board" loading="lazy">
+        <figcaption>40×30mm · 8 parts · 3.6 ms</figcaption></figure>
+      <figure><img src="./node_board.png" alt="routed 32-part board" loading="lazy">
+        <figcaption>100×75mm · routed · DRC 0/0</figcaption></figure>
+      <figure><img src="./node_copper.png" alt="copper pour" loading="lazy">
+        <figcaption>pour · thermals · islands</figcaption></figure>
+      <figure><img src="./node_sch.png" alt="schematic page" loading="lazy">
+        <figcaption>schematic · only used pins</figcaption></figure>
+      <figure><img src="./gerber_preview.png" alt="gerber overlay" loading="lazy">
+        <figcaption>7 gerber layers + drill</figcaption></figure>
+      <figure><img src="./pour_preview.png" alt="thermal relief detail" loading="lazy">
+        <figcaption>thermal relief · closed vs split</figcaption></figure>
+      <figure><img src="./silk_preview.png" alt="silkscreen" loading="lazy">
+        <figcaption>silkscreen · 36-glyph stroke font</figcaption></figure>
+      <figure><img src="./round_board_preview.png" alt="rounded corners" loading="lazy">
+        <figcaption>board 40 30 1.6 r3 · real arcs</figcaption></figure>
+    </div>
+  </section>
+
+  <!-- numbers -->
+  <section id="numbers">
+    <div class="h2">05 / data</div>
+    <h2 class="zh">实测数字</h2><h2 class="en">Measured, not estimated</h2>
+    <p class="sub zh">本机 release 构建。凡是"一致"都是逐对象比过，不是肉眼看着像。</p>
+    <p class="sub en">Local release build. Where it says identical, objects were compared one by one — not eyeballed.</p>
+
+    <div class="tablebox">
+      <table>
+        <tr>
+          <th><span class="zh">指标</span><span class="en">Metric</span></th>
+          <th><span class="zh">数值</span><span class="en">Value</span></th>
+        </tr>
+        <tr><td><span class="zh">二进制</span><span class="en">Binary</span></td><td class="num">955 KB / 977680 bytes</td></tr>
+        <tr><td><span class="zh">样板板</span><span class="en">Sample board</span></td><td class="num">8 parts · 26 pads · 3.6 ms</td></tr>
+        <tr><td><span class="zh">端到端</span><span class="en">End to end</span></td><td class="num">32 parts · 124 pads · ~90 ms</td></tr>
+        <tr><td><span class="zh">确定性</span><span class="en">Determinism</span></td><td class="num">94684616999c48be…</td></tr>
+        <tr><td><span class="zh">测试</span><span class="en">Tests</span></td><td class="num">cargo test 52 · selfcheck 14</td></tr>
+        <tr><td><span class="zh">封装校准</span><span class="en">Footprint calibration</span></td><td class="num">0.000 mm (6 footprints)</td></tr>
+        <tr><td><span class="zh">Gerber 对账</span><span class="en">Gerber reconciliation</span></td><td class="num">7 layers + drill · all match</td></tr>
+      </table>
+    </div>
+
+    <div class="steps" style="margin-top:44px">
+      <div class="step">
+        <div>
+          <h3 class="zh">不装 KiCad 也能完整自证</h3><h3 class="en">Self-verifying without KiCad</h3>
+          <p class="zh"><code>scripts/selfcheck.sh</code> 用同一个二进制跑九组检查：构建、DRC 正反例、两次构建字节一致、Gerber 层集、装配文件、MCP、原理图网格、铺铜环闭合、32 器件端到端。</p>
+          <p class="en"><code>scripts/selfcheck.sh</code> runs nine groups against one binary: build, DRC positive and negative, byte-identical rebuild, Gerber layer set, assembly files, MCP, schematic grid, closed pour rings, 32-part end to end.</p>
+        </div>
+      </div>
+      <div class="step">
+        <div>
+          <h3 class="zh">拿官方引擎当裁判</h3><h3 class="en">The official engine as judge</h3>
+          <p class="zh"><code>scripts/verify.sh</code> 九个用例在 KiCad 8.0.9 上全过。被测对象给自己打分没有意义，所以这一套必须装 KiCad——而且它只是对账，不参与生成。</p>
+          <p class="en"><code>scripts/verify.sh</code> passes nine cases on KiCad 8.0.9. A subject grading its own homework proves nothing, so this suite does need KiCad — and it only reconciles, never generates.</p>
+        </div>
+      </div>
+      <div class="step">
+        <div>
+          <h3 class="zh">已知差异写在明处</h3><h3 class="en">Known differences, stated up front</h3>
+          <p class="zh">KiCad 默认 netclass 间距 0.20mm，pcbk 默认 0.15mm，这是配置口径不同不是计算分歧。不布线、不判电气正确性、封装对的是官方库不是实物 datasheet。</p>
+          <p class="en">KiCad's default netclass clearance is 0.20 mm, pcbk's is 0.15 mm — a config difference, not a computation one. It does not route, does not judge electrical correctness, and footprints match the official library rather than vendor datasheets.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- limits -->
+  <section id="limits">
+    <div class="h2">06 / limits</div>
+    <h2 class="zh">明确不做的事</h2><h2 class="en">Deliberately out of scope</h2>
+    <p class="sub zh">边界不藏起来。做不了的写清楚，比假装能做有用。</p>
+    <p class="sub en">The boundary is public. Saying what it can't do beats pretending.</p>
+
+    <div class="grid g3">
+      <div class="card">
+        <div class="ico">routing</div>
+        <h3 class="zh">不写布线器</h3><h3 class="en">No built-in router</h3>
+        <p class="zh">推挤布线调了十几年，从零写只能更差。链路是 DSN 出去、freerouting 跑、SES 回来。</p>
+        <p class="en">Push-and-shove routing has been tuned for a decade; a from-scratch one would be worse. DSN out, freerouting, SES back.</p>
+      </div>
+      <div class="card">
+        <div class="ico">electrical</div>
+        <h3 class="zh">不判电气正确性</h3><h3 class="en">No electrical verdict</h3>
+        <p class="zh">电源完整性、EMC、去耦够不够，机器判不了。DRC 报告尾部每次都打印这句免责。</p>
+        <p class="en">Power integrity, EMC, whether decoupling suffices — not machine-decidable. The DRC footer prints that disclaimer every time.</p>
+      </div>
+      <div class="card">
+        <div class="ico">layout</div>
+        <h3 class="zh">布局是行式贪心</h3><h3 class="en">Layout is row-wise greedy</h3>
+        <p class="zh">试过二维装箱，布线结果反而变差（402 tracks/28 vias/2 未连 vs 408/12/0/0），已回退，数据留在 roadmap 里。</p>
+        <p class="en">2D bin packing was tried and made routing worse (402 tracks / 28 vias / 2 unrouted vs 408 / 12 / 0 / 0). Reverted; the numbers stay in the roadmap.</p>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <div class="row">
+      <div>
+        pcbk v0.1.0 · MIT ·
+        <a href="https://github.com/qdsang/pcbk" target="_blank" rel="noopener">github.com/qdsang/pcbk</a>
+      </div>
+      <div>
+        <a href="https://github.com/qdsang/pcbk/blob/main/docs/design-notes.md" target="_blank" rel="noopener">design notes</a> ·
+        <a href="https://github.com/qdsang/pcbk/blob/main/docs/roadmap.md" target="_blank" rel="noopener">roadmap</a> ·
+        <a href="https://github.com/qdsang/pcbk/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">contributing</a>
+      </div>
+    </div>
+  </footer>
+
+</div>
+
+<script>
+(function(){
+  var root = document.documentElement;
+  var btn = document.getElementById('lang');
+  function set(lang){
+    root.setAttribute('data-lang', lang);
+    root.setAttribute('lang', lang === 'zh' ? 'zh-CN' : 'en');
+    btn.textContent = lang === 'zh' ? 'EN' : '中文';
+    try { localStorage.setItem('pcbk-lang', lang); } catch(e){}
+  }
+  var saved = null;
+  try { saved = localStorage.getItem('pcbk-lang'); } catch(e){}
+  var nav = (navigator.language || '').toLowerCase();
+  var guess = nav.indexOf('en') === 0 ? 'en' : 'zh';   // 非英文环境默认中文
+  set(saved || guess);
+  btn.addEventListener('click', function(){
+    set(root.getAttribute('data-lang') === 'zh' ? 'en' : 'zh');
+  });
+})();
+</script>
+</body>
+</html>

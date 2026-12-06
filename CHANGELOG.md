@@ -9,6 +9,13 @@
 - `sch --pages` 单页时输出 `1 page`，不再打印 `1 pages`。
 - `examples/gap01.nl` 入库。它是 `verify.sh` 的固定输入，原先只在本地生成过，新克隆的仓库跑对账会在 Case B 断掉。
 - 新增 `scripts/selfcheck.sh`：不需要 KiCad、freerouting、Java，只用二进制跑 9 组自证检查。
+- `selfcheck.sh` 兼容 macOS 的 BSD 工具：`sha256sum` 换 `shasum -a 256`，`wc -l` 的前导空格用 `tr -d ' '` 抹掉。否则 release 流水线在两个 macOS job 上必挂。
+
+### 文档
+
+- README 重构：结论前置，深度推导移到 `docs/design-notes.md`（封装校准、铺铜参数取舍、原理图网格约束、布局实验对照、敌意输入五个静默失败）。
+- 新增 `docs/index.html`：中英双语介绍页，单文件、零外部请求，发布在 GitHub Pages。
+- 新增 `RELEASE_NOTES.md`，Release 正文由 `gh release edit` 写入。
 
 ## 0.1.0 — 2026-12-06
 
