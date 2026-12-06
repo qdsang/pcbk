@@ -25,6 +25,12 @@ fi
 
 fail=0
 
+# The cases below use footprints from three different netlists, and KiCad only
+# knows the ones registered in its global fp-lib-table. Build the union and
+# point the table at it, or a fresh clone reports lib_footprint_issues on every
+# pad and the run fails for a reason that has nothing to do with pcbk.
+$BIN lib examples/sample.nl examples/demo.nl examples/node.nl -o "$OUT/fplib" --install | sed 's/^/  /'
+
 echo "=== Case A: clean board (expect 0 geometric violations on both sides) ==="
 $BIN build examples/sample.nl -o "$OUT/clean.kicad_pcb" --drc | grep RESULT
 $BIN drc "$OUT/clean.kicad_pcb" --json | python3 -c "import json,sys; d=json.load(sys.stdin); print('pcbk geometric violations:', d['errors'])"

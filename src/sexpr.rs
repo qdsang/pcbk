@@ -14,15 +14,19 @@ pub enum Sexp {
 }
 
 impl Sexp {
+#[allow(dead_code)]
     pub fn atom<S: Into<String>>(s: S) -> Self {
         Sexp::Atom(s.into())
     }
+#[allow(dead_code)]
     pub fn string<S: Into<String>>(s: S) -> Self {
         Sexp::Str(s.into())
     }
+#[allow(dead_code)]
     pub fn num(v: f64) -> Self {
         Sexp::Atom(fmt_num(v))
     }
+#[allow(dead_code)]
     pub fn list(items: Vec<Sexp>) -> Self {
         Sexp::List(items)
     }
@@ -77,6 +81,7 @@ impl Sexp {
         self.arg(n).and_then(|s| s.as_atom())
     }
 
+#[allow(dead_code)]
     pub fn to_string_pretty(&self) -> String {
         let mut out = String::new();
         write_sexp(self, 0, &mut out);
@@ -248,6 +253,7 @@ impl<'a> Parser<'a> {
     }
 }
 
+#[allow(dead_code)]
 fn write_sexp(s: &Sexp, indent: usize, out: &mut String) {
     match s {
         Sexp::Atom(a) => out.push_str(a),

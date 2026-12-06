@@ -106,6 +106,7 @@ pub fn outline(b: &PlacedBoard, p: &Pour) -> Poly {
 
 /// Pads that must be cut out of the pour: anything not on the poured net.
 /// Returns the pad references plus the extra growth applied to each.
+#[allow(dead_code)]
 pub fn cutouts<'a>(b: &'a PlacedBoard, p: &Pour) -> Vec<&'a crate::board::AbsPad> {
     let mut out = Vec::new();
     for fp in &b.footprints {
@@ -119,6 +120,7 @@ pub fn cutouts<'a>(b: &'a PlacedBoard, p: &Pour) -> Vec<&'a crate::board::AbsPad
 }
 
 /// Area of a polygon, used for reporting how much copper a pour actually adds.
+#[allow(dead_code)]
 pub fn area(poly: &Poly) -> f64 {
     if poly.len() < 3 {
         return 0.0;

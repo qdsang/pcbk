@@ -20,7 +20,7 @@ pcbk 只做这三件事，把渲染、拖拽、布线器全部砍掉。**它不�
 
 | 指标 | 数值 |
 |---|---|
-| 二进制体积 | 947 KB（970160 字节，无外部动态库） |
+| 二进制体积 | 951 KB（973360 字节，无外部动态库） |
 | MCP 工具 schema | 3097 字节 / 约 860 token，4 个工具 |
 | 样板板构建 | 8 器件 / 26 焊盘 / 8 网络，8170 字节，3.6 ms |
 | 端到端案例 | 32 器件 / 124 焊盘 / 26 网络，100×75 板，46133 字节，120 ms（含自算铺铜填充） |
@@ -129,11 +129,12 @@ pad_wid = (lead_w + SIDE * 2.0).min(pitch - 0.2)
 
 ```bash
 ./target/release/pcbk lib examples/sample.nl -o out/
+./target/release/pcbk lib a.nl b.nl c.nl -o out/ --install   # 多个网表的并集，并注册到全局表
 ```
 
 生成 `out/pcbk.pretty/*.kicad_mod` 和 `out/fp-lib-table`。板文件里的封装是内嵌的，不导库也能打开；导库的意义是让 KiCad 的 `lib_footprint_issues` 消失、并支持“从库更新封装”。
 
-注意：项目级 `fp-lib-table` 需要同目录有 `.kicad_pro` 才会被读取；命令行 `kicad-cli` 只认全局表（`~/.config/kicad/8.0/fp-lib-table`）。
+注意：项目级 `fp-lib-table` 需要同目录有 `.kicad_pro` 才会被读取；命令行 `kicad-cli` 只认全局表（`~/.config/kicad/8.0/fp-lib-table`），`--install` 做的就是把它写过去（绝对路径，相对路径 KiCad 会按自己的 cwd 解析然后静默失败）。
 
 ## 制造文件导出
 

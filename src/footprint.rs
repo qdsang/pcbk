@@ -82,6 +82,7 @@ pub enum FootprintSpec {
     Qfp { pins: usize, pitch: f64, lead_w: f64, body_x: f64, body_y: f64 },
     Header { cols: usize, rows: usize, pitch: f64 },
     /// Generic escape hatch: explicit pad list, used by the verifier.
+#[allow(dead_code)]
     Custom { name: String, pads: Vec<Pad> },
 }
 
@@ -206,6 +207,7 @@ impl FootprintSpec {
     }
 
     /// Body box (no pads) used for silkscreen and courtyard.
+#[allow(dead_code)]
     pub fn body(&self) -> (f64, f64) {
         match self {
             FootprintSpec::Chip { pad_w, pad_h, gap, .. } => (gap + pad_w, *pad_h),

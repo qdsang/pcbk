@@ -5,7 +5,7 @@ description: 用声明式网表生成 KiCad 板文件、做几何 DRC、导出 G
 
 # pcbk
 
-把网表编译成 `.kicad_pcb`，给出可判定的 DRC 结论，并导出制造文件。无 GUI、无 license、单文件二进制 947 KB。
+把网表编译成 `.kicad_pcb`，给出可判定的 DRC 结论，并导出制造文件。无 GUI、无 license、单文件二进制 951 KB。
 
 ## 什么时候用
 

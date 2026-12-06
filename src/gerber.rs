@@ -203,6 +203,7 @@ fn pads_for(b: &PlacedBoard, layer: Layer) -> Vec<&AbsPad> {
     out
 }
 
+#[allow(dead_code)]
 pub fn render(pcb: &PlacedBoard, layer: Layer) -> String {
     render_with(pcb, layer, &Opts::default())
 }
@@ -454,6 +455,7 @@ pub fn render_with(pcb: &PlacedBoard, layer: Layer, opts: &Opts) -> String {
     s
 }
 
+#[allow(dead_code)]
 pub fn layer_file(pcb: &PlacedBoard, layer: Layer) -> String {
     render(pcb, layer)
 }

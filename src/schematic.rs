@@ -125,6 +125,7 @@ pub fn kind_of(part: &Part) -> SymKind {
 /// Pin geometry of the box symbol.
 struct Geom {
     rows_left: usize,
+#[allow(dead_code)]
     rows_right: usize,
     top_y: f64,
     bottom_y: f64,

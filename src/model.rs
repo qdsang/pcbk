@@ -76,6 +76,7 @@ pub struct PourRequest {
 }
 
 impl Netlist {
+#[allow(dead_code)]
     pub fn part(&self, reference: &str) -> Option<&Part> {
         self.parts.iter().find(|p| p.reference == reference)
     }

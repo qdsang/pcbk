@@ -40,7 +40,7 @@ fn usage() -> String {
         "  pcbk inspect <file.kicad_pcb> [--json]",
         "  pcbk parse <file.kicad_pcb>          # L0 syntax check only",
         "  pcbk svg <file.kicad_pcb> -o <out.svg> [--scale 10]",
-        "  pcbk lib <netlist.nl> -o <dir>        # emit .kicad_mod + fp-lib-table",
+        "  pcbk lib <netlist.nl>... -o <dir> [--install]  # .kicad_mod + fp-lib-table",
         "  pcbk sch <netlist.nl> -o <out.kicad_sch> [--pages auto|N]",
         "  pcbk symlib [netlist.nl] -o <dir> [--install]  # symbols for ERC",
         "  pcbk gerber <file.kicad_pcb> -o <dir> # export Gerber + Excellon",
@@ -469,34 +469,50 @@ fn cmd_svg(args: &[String]) -> ExitCode {
 }
 
 fn cmd_lib(args: &[String]) -> ExitCode {
-    let Some(input) = args.get(1).filter(|a| !a.starts_with('-')) else {
+    // Several netlists are allowed: the library holds the union, which is what
+    // a verify run needs when its cases use different footprints.
+    let out_at = args.iter().position(|a| a == "-o").map(|p| p + 1);
+    let inputs: Vec<&String> = args
+        .iter()
+        .enumerate()
+        .skip(1)
+        .filter(|(i, a)| !a.starts_with('-') && Some(*i) != out_at)
+        .map(|(_, a)| a)
+        .collect();
+    if inputs.is_empty() {
         eprintln!("lib: missing <netlist.nl>");
         return ExitCode::from(2);
-    };
+    }
     let Some(dir) = arg_value(args, "-o") else {
         eprintln!("lib: missing -o <dir>");
         return ExitCode::from(2);
     };
-    let src = match fs::read_to_string(input) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("lib: cannot read {}: {}", input, e);
-            return ExitCode::FAILURE;
+    let mut specs: Vec<&footprint::FootprintSpec> = Vec::new();
+    let mut netlists = Vec::new();
+    for input in &inputs {
+        let src = match fs::read_to_string(input) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("lib: cannot read {}: {}", input, e);
+                return ExitCode::FAILURE;
+            }
+        };
+        match model::parse_netlist(&src) {
+            Ok(n) => netlists.push(n),
+            Err(e) => {
+                eprintln!("lib: netlist error: {}", e);
+                return ExitCode::FAILURE;
+            }
         }
-    };
-    let nl = match model::parse_netlist(&src) {
-        Ok(n) => n,
-        Err(e) => {
-            eprintln!("lib: netlist error: {}", e);
-            return ExitCode::FAILURE;
-        }
-    };
+    }
+    for nl in &netlists {
+        specs.extend(nl.parts.iter().map(|p| &p.spec));
+    }
     let pretty = format!("{}/pcbk.pretty", dir);
     if let Err(e) = fs::create_dir_all(&pretty) {
         eprintln!("lib: cannot create {}: {}", pretty, e);
         return ExitCode::FAILURE;
     }
-    let specs: Vec<&footprint::FootprintSpec> = nl.parts.iter().map(|p| &p.spec).collect();
     let files = lib_export::collect(&specs);
     for (name, text) in &files {
         let path = format!("{}/{}.kicad_mod", pretty, name);
@@ -513,6 +529,15 @@ fn cmd_lib(args: &[String]) -> ExitCode {
     }
     println!("wrote {} footprints to {}", files.len(), pretty);
     println!("wrote {}", table_path);
+    if args.iter().any(|a| a == "--install") {
+        match install_global_lib_table(&pretty, "fp-lib-table", "fp_lib_table", "pcbk generated footprints") {
+            Ok(path) => println!("lib: registered in {}", path),
+            Err(e) => {
+                eprintln!("lib: --install failed: {}", e);
+                return ExitCode::FAILURE;
+            }
+        }
+    }
     ExitCode::SUCCESS
 }
 
@@ -705,6 +730,19 @@ fn cmd_symlib(args: &[String]) -> ExitCode {
 /// a `.kicad_pro`, and `kicad-cli` never reads it at all — same trap as the
 /// footprint side, so the fix is the same: edit the user-global table.
 fn install_global_sym_table(lib_abs: &str) -> Result<String, String> {
+    install_global_lib_table(lib_abs, "sym-lib-table", "sym_lib_table", "pcbk generated symbols")
+}
+
+/// Register a library in KiCad's user-global table.
+///
+/// `file_name` is `sym-lib-table` or `fp-lib-table`; the two files differ only
+/// in the root tag and the description text.
+fn install_global_lib_table(
+    lib_abs: &str,
+    file_name: &str,
+    root_tag: &str,
+    descr: &str,
+) -> Result<String, String> {
     // KiCad resolves a relative uri against its own cwd, not ours: always
     // record an absolute path or the library silently fails to load.
     let lib_abs = fs::canonicalize(lib_abs)
@@ -725,14 +763,14 @@ fn install_global_sym_table(lib_abs: &str) -> Result<String, String> {
     let dir = versions
         .pop()
         .ok_or_else(|| format!("no KiCad config directory under {}", root.display()))?;
-    let path = dir.join("sym-lib-table");
+    let path = dir.join(file_name);
     let entry = format!(
-        "  (lib (name \"pcbk\")(type \"KiCad\")(uri \"{}\")(options \"\")(descr \"pcbk generated symbols\"))\n",
-        lib_abs
+        "  (lib (name \"pcbk\")(type \"KiCad\")(uri \"{}\")(options \"\")(descr \"{}\"))\n",
+        lib_abs, descr
     );
     let existing = fs::read_to_string(&path).unwrap_or_default();
     let body = if existing.trim().is_empty() {
-        format!("(sym_lib_table\n{entry})\n")
+        format!("({root_tag}\n{entry})\n")
     } else if existing.contains("(name \"pcbk\")") {
         // replace our own stale line, keep everything else
         let mut out = String::new();
@@ -748,7 +786,7 @@ fn install_global_sym_table(lib_abs: &str) -> Result<String, String> {
     } else if let Some(pos) = existing.rfind(')') {
         format!("{}{}{}", &existing[..pos], entry, &existing[pos..])
     } else {
-        format!("(sym_lib_table\n{entry})\n")
+        format!("({root_tag}\n{entry})\n")
     };
     fs::write(&path, body).map_err(|e| format!("{}: {}", path.display(), e))?;
     Ok(path.display().to_string())
