@@ -1,9 +1,13 @@
 # pcbk
 
-无界面、确定性的 PCB 构建器。一条命令把声明式网表编译成 KiCad 板文件，并给出可判定的 DRC 结论。
+[![ci](https://github.com/qdsang/pcbk/actions/workflows/ci.yml/badge.svg)](https://github.com/qdsang/pcbk/actions/workflows/ci.yml)
+[![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+无界面、确定性的 PCB 构建器。一条命令把声明式网表编译成 KiCad 板文件、可判定的 DRC 结论、七层 Gerber 和钻孔，外加一份能打开的原理图。
 
 ```
-netlist.nl  ->  placed board  ->  .kicad_pcb  ->  DRC report / SVG preview
+netlist.nl -> placed board -> .kicad_pcb -> DRC -> gerber + drill + bom + pos
+                          \-> .kicad_sch (schematic + ERC)
 ```
 
 ## 为什么
@@ -102,7 +106,7 @@ pin U1.1 PA0                        # 引脚名
 pad_wid = (lead_w + SIDE * 2.0).min(pitch - 0.2)
 ```
 
-0.5 mm pitch 的 QFP-48、0.95 mm 的 SOIC-6，按原式算出来是 0.5 mm 和 0.8 mm——前者正好等于 pitch，相邻焊盘首尾相接；后者只剩 0.15 mm 的网，多数板厂做不出来。KiCad 对这块板报了 17 条 `shorting_items` 和 44 条 `solder_mask_bridge`，而 pcbk 自己的 DRC 一条没报，因为它跳过同一封装内部的间距（封装几何由封装负责）。**那次是官方引擎抓到了我们自己看不到的短路。**
+0.5 mm pitch 的 QFP-48、1.27 mm pitch 的 SOIC-8，按原式算出来是 0.5 mm 和 0.6 mm——前者正好等于 pitch，相邻焊盘首尾相接；后者两边只剩 0.15 mm 的网，多数板厂做不出来。KiCad 对这块板报了 17 条 `shorting_items` 和 44 条 `solder_mask_bridge`，而 pcbk 自己的 DRC 一条没报，因为它跳过同一封装内部的间距（封装几何由封装负责）。**那次是官方引擎抓到了我们自己看不到的短路。**
 
 ### 校准结果
 
@@ -177,7 +181,7 @@ pad_wid = (lead_w + SIDE * 2.0).min(pitch - 0.2)
 
 实现细节：4.6 定标、毫米、省略前导零；Gerber 的 Y 轴相对 KiCad 取反；圆角焊盘用与 KiCad 同参数顺序的 `RoundRect` 光圈宏；创建时间戳固定为 `2026-01-01T00:00:00+00:00`，保证重复导出字节一致。
 
-**限制**：丝印不避让器件本体（只保证不压焊盘），位号密集时会与元件轮廓重叠；板框圆角 `corner_r` 仍未接通。
+**限制**：丝印不避让器件本体（只保证不压焊盘），位号密集时会与元件轮廓重叠。
 
 ## 铺铜
 
@@ -246,7 +250,7 @@ Gerber 会画 `(segment)` 和 `(via)`：走线用圆形光圈两头圆（`stroke
 
 - 只支持单层单个 zone。多 zone 与优先级需要完整的多边形布尔库。
 - 辐条只在焊盘的上下左右四个方向，斜着放的焊盘也是这四条——几何上仍然连通，只是不是最短路径。
-- 板文件里写的是 `(zone ...)` 轮廓，**不含填充多边形**。KiCad 打开后按 `B` 填充，拓扑等价但不逐对象一致——两种合法的剖分方式。
+- 填充多边形是 pcbk 自己算的，写进 `(filled_polygon ...)`，打开就带铜、不用按 `B`。剖分方式与 KiCad 不同（每块一个环，而不是上千个矩形），几何等价，KiCad 的 DRC 认。
 
 ## 装配文件
 
@@ -276,7 +280,7 @@ kicad-cli sch export svg --output ./svg demo.kicad_sch
 ```
 
 ```
-sch: 8 parts / 7 nets -> demo.kicad_sch  (21152 bytes)
+sch: 8 parts / 7 nets -> demo.kicad_sch  (20075 bytes)
 ```
 
 ![schematic](docs/schematic_preview.png)
@@ -293,9 +297,9 @@ sch: 8 parts / 7 nets -> demo.kicad_sch  (21152 bytes)
 | `D`（值含 LED） | `pcbk:LED` | 三角形 + 两条出射箭头 |
 | `D` | `pcbk:D` | 三角形 + 阴极竖线 |
 | `Y` / `X` / `XTAL` | `pcbk:Y` | 两块极板 + 中间矩形 |
-| 其余 ≥3 脚 | `pcbk:BLOCK<n>` | 方框 + 左右两列引脚 |
+| 其余 ≥3 脚 | `pcbk:BLOCK<n>_<指纹>` | 方框 + 左右两列引脚 |
 
-两个引脚之外的"R"（排阻）会被降级成方框——一个 4 脚的电阻符号画成电阻是错的。
+两个引脚之外的"R"（排阻）会被降级成方框——一个 4 脚的电阻符号画成电阻是错的。 指纹是引脚名的内容哈希（如 `BLOCK8_3fa2c1`），引脚名不同就是两个符号，不会共用一个定义。
 
 ### 只画网表里出现的引脚
 
@@ -326,7 +330,7 @@ date 2026-12-06
 
 ### 连线
 
-两个引脚的网络直接画正交导线，绕不过去（要穿过器件本体、或两端相距超过 130mm）才退回 label。多点网络一律用 label——从五个引脚里挑哪两个去连线，那是设计决定，不是布局决定。
+两个引脚的网络直接画正交导线，绕不过去（要穿过器件本体、或两端水平距离超过 80mm、或不在同一行——垂直间距超过 60mm）才退回 label。多点网络一律用 label——从五个引脚里挑哪两个去连线，那是设计决定，不是布局决定。
 
 导线路径先沿引脚自身方向出来 2.54mm，再折两次，全程只有水平段和垂直段。斜线不做：在原理图上，一根斜线不是风格，是布线放弃了的信号。
 
@@ -404,9 +408,9 @@ scripts/route.sh examples/node.nl build/node                      # 布线 + 铺
 
 ```bash
 scripts/route.sh examples/node.nl build/node
-  route     Auto-routing was completed in 5.97 seconds.
-  route     Route optimization was completed in 36.02 seconds and it improved the design by ~52.00%.
-  import    408 tracks, 12 vias, 9 fill polygons -> build/node_routed.kicad_pcb
+  route     Auto-routing was completed in 5.48 seconds.
+  route     Route optimization was completed in 1 minute(s) 5.55 seconds and it improved the design by ~49.86%.
+  import    408 tracks, 12 vias, 12 fill polygons -> build/node_routed.kicad_pcb
   drc       0 violations {}, 0 unconnected
 ```
 
@@ -416,6 +420,29 @@ scripts/route.sh examples/node.nl build/node
 - **freerouting 1.9 的入口是 GUI 类**，`-Djava.awt.headless=true` 会崩在 `getScreenSize`。要真 Xvfb，而且要装 `openjdk-17-jre`（不是 `-headless` 那个包，缺 `libawt_xawt.so`）。
 
 布线后由 pcbk 自己填铜（见下节），KiCad 只在最后用来核对，不参与生成。
+
+## MCP 接口
+
+Agent 不需要点鼠标，它需要能调的函数。`pcbk mcp` 起一个 stdio JSON-RPC 服务，四个工具，schema 3097 字节（约 860 token）：
+
+| 工具 | 入参 | 作用 |
+|---|---|---|
+| `pcb_build` | `netlist` `output_path` `schematic_path?` | 网表 → 板文件，顺带返回 DRC 摘要；给了 `schematic_path` 就连原理图一起出 |
+| `pcb_drc` | `path` `clearance?` | 对任意 `.kicad_pcb` 跑规则检查，返回结构化 violations |
+| `pcb_inspect` | `path` | 读板结构：尺寸、器件、每器件焊盘数、网络 |
+| `pcb_export` | `path` `format` `output_dir` | `gerber` 出七层 + 钻孔，`drill` 只出钻孔，`bom` / `position` 出装配文件；其余格式明确报错 |
+
+客户端配置：
+
+```json
+{
+  "mcpServers": {
+    "pcbk": { "command": "/absolute/path/to/pcbk", "args": ["mcp"] }
+  }
+}
+```
+
+为什么不是 REST：工具面要跟着二进制走。`pcbk mcp-schema` 打印的 JSON 就是服务端 `tools/list` 的返回，改代码就得改它，两者不会漂移；起个 HTTP 服务反而多一层部署。
 
 ## 架构
 
@@ -458,7 +485,6 @@ src/outline.rs   L3  板框几何（直线 + 圆角弧），板文件与 Gerber 
 ## 明确不做的事
 
 - **不布线**。自动布线器的复杂度远大于本项目全部代码，硬做只会得到一个不可信的结果。
-- ~~不生成 Gerber/钻孔~~ 已实现（2026-12-06），七层坐标与官方导出器逐对象一致，丝印文字用自带的单线字体渲染。
 - **不验证电气正确性**。电源完整性、EMC、去耦是否够，机器判不了。DRC 报告尾部每次都打印这句免责。
 - **封装对齐的是官方库，不是实物**。六种封装对 `kicad-footprints` 零偏差，但官方库本身是通用推荐值；某些封装厂商会给出自己的 land pattern 建议，偏差可能到 ±0.1mm。关键器件建议用厂商 datasheet 复核。
 
@@ -466,7 +492,7 @@ src/outline.rs   L3  板框几何（直线 + 圆角弧），板文件与 Gerber 
 
 - 内部：`cargo test`（52 项），覆盖 S-expr 往返、封装几何、网表非法输入、字节级确定性、DRC 正负用例、原理图符号与库一致性。
 - 外部：用 Python 的 `kiutils` 独立解析生成文件，核对器件数、焊盘数、网络连接。
-- **官方引擎对账**：已安装 KiCad 8.0.9，跑通 `scripts/verify.sh`：
+- **官方引擎对账**：`scripts/verify.sh` 九个用例（A–I）在 KiCad 8.0.9 上全过，覆盖 DRC、Gerber/钻孔逐对象、圆角板框、MCP stdio、BOM/坐标文件、铺铜、原理图往返与 ERC、32 器件端到端。下面只列其中最关键的三个：
 
   | 用例 | pcbk | KiCad 官方 | 结论 |
   |---|---|---|---|

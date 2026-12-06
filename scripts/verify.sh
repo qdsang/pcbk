@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
-# Cross-check pcbk's DRC against KiCad's official engine.
+# Cross-check pcbk against KiCad's official engine, layer by layer.
 #
-# Two cases:
-#   A. a clean board  -> both engines must report zero geometric violations
-#   B. a 0.1 mm gap   -> both engines must flag it, and must agree on the
-#                        measured distance (thresholds differ by config only)
+# Nine cases, A through I:
+#   A. clean board          both engines report zero geometric violations
+#   B. 0.1 mm pad gap       both flag it and agree on the measured distance
+#   C. Gerber / drill       every object compared against kicad-cli's export
+#   D. rounded outline      arcs, not chamfers
+#   E. MCP stdio server     initialize / tools/list / tools/call
+#   F. assembly files       BOM and position file vs kicad-cli
+#   G. ground pour          thermal spokes, island removal, KiCad DRC on fill
+#   H. schematic            netlist round-trip, ERC, wires, multi-page
+#   I. 32-part board        the whole chain, schematic to fab files
 #
-# Exit code 0 means the two engines agree.
+# Exit code 0 means every case passed. Requires kicad-cli 8 on PATH.
 
 set -u
 cd "$(dirname "$0")/.."
