@@ -29,6 +29,14 @@ if [ ! -x "$BIN" ]; then
   exit 2
 fi
 
+# macOS ships `shasum`, not `sha256sum`; the release job runs this script on
+# both, so pick whichever exists.
+if command -v sha256sum >/dev/null 2>&1; then
+  SHA() { sha256sum "$@"; }
+else
+  SHA() { shasum -a 256 "$@"; }
+fi
+
 fail=0
 chk() { # chk <label> <actual> <expected>
   if [ "$2" = "$3" ]; then
@@ -70,14 +78,14 @@ echo
 echo "=== 3. determinism (build the 32-part board twice) ==="
 $BIN build examples/node.nl -o "$OUT/a.kicad_pcb" >/dev/null
 $BIN build examples/node.nl -o "$OUT/b.kicad_pcb" >/dev/null
-a=$(sha256sum "$OUT/a.kicad_pcb" | cut -c1-16)
-b=$(sha256sum "$OUT/b.kicad_pcb" | cut -c1-16)
+a=$(SHA "$OUT/a.kicad_pcb" | cut -c1-16)
+b=$(SHA "$OUT/b.kicad_pcb" | cut -c1-16)
 printf '  %s vs %s\n' "$a" "$b"
 chk "two runs agree" "$a" "$b"
 $BIN gerber "$OUT/a.kicad_pcb" -o "$OUT/g1" >/dev/null
 $BIN gerber "$OUT/a.kicad_pcb" -o "$OUT/g2" >/dev/null
-chk "gerber byte-stable" "$(cd "$OUT/g1" && sha256sum * | sort | sha256sum | cut -c1-16)" \
-                         "$(cd "$OUT/g2" && sha256sum * | sort | sha256sum | cut -c1-16)"
+chk "gerber byte-stable" "$(cd "$OUT/g1" && SHA * | sort | SHA | cut -c1-16)" \
+                         "$(cd "$OUT/g2" && SHA * | sort | SHA | cut -c1-16)"
 
 echo
 echo "=== 4. fab output layer set ==="

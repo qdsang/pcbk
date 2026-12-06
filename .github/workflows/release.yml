@@ -61,8 +61,12 @@ jobs:
           size=$(stat -f%z target/release/pcbk 2>/dev/null || stat -c%s target/release/pcbk)
           echo "pcbk is $size bytes"
           tar czf "pcbk-${{ github.ref_name }}-${{ matrix.target }}.tar.gz" -C target/release pcbk
-          sha256sum "pcbk-${{ github.ref_name }}-${{ matrix.target }}.tar.gz" \
-            | tee "SHA256SUMS.${{ matrix.target }}"
+          f="pcbk-${{ github.ref_name }}-${{ matrix.target }}.tar.gz"
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "$f" | tee "SHA256SUMS.${{ matrix.target }}"
+          else
+            shasum -a 256 "$f" | tee "SHA256SUMS.${{ matrix.target }}"   # macOS
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
