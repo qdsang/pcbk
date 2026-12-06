@@ -8,31 +8,110 @@ permissions:
   contents: write
 
 jobs:
-  binary:
-    runs-on: ubuntu-latest
+  unix:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x86_64
+            rust_target: ""
+          - os: macos-latest
+            target: macos-aarch64
+            rust_target: aarch64-apple-darwin
+          # Apple dropped Intel runners, so cross-compile instead of pinning a
+          # retired image tag. The Xcode SDK ships both slices.
+          - os: macos-latest
+            target: macos-x86_64
+            rust_target: x86_64-apple-darwin
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: build
-        run: cargo build --release --locked
+      - name: add target
+        if: matrix.rust_target != ''
+        run: rustup target add ${{ matrix.rust_target }}
 
-      # Nothing outside libc/libm is linked, so a plain strip is all the
-      # trimming this needs.
-      - name: package
+      - name: build
+        shell: bash
         run: |
-          strip target/release/pcbk
-          size=$(stat -c%s target/release/pcbk)
-          echo "pcbk is $size bytes"
-          tar czf "pcbk-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" -C target/release pcbk
-          sha256sum "pcbk-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" > SHA256SUMS
+          if [ -n "${{ matrix.rust_target }}" ]; then
+            cargo build --release --locked --target ${{ matrix.rust_target }}
+            cp "target/${{ matrix.rust_target }}/release/pcbk" target/release/pcbk
+          else
+            cargo build --release --locked
+          fi
+
+      # Nothing beyond libc/libm is linked, so `strip` is all the trimming needed.
+      - name: strip
+        run: strip target/release/pcbk
+
+      - name: version check
+        run: ./target/release/pcbk -V
 
       # The point of the artifact is that it runs on a machine with no KiCad.
-      - name: prove it runs headless
+      - name: self-check (no KiCad)
         run: bash scripts/selfcheck.sh
 
+      - name: package
+        shell: bash
+        run: |
+          size=$(stat -f%z target/release/pcbk 2>/dev/null || stat -c%s target/release/pcbk)
+          echo "pcbk is $size bytes"
+          tar czf "pcbk-${{ github.ref_name }}-${{ matrix.target }}.tar.gz" -C target/release pcbk
+          sha256sum "pcbk-${{ github.ref_name }}-${{ matrix.target }}.tar.gz" \
+            | tee "SHA256SUMS.${{ matrix.target }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: |
+            pcbk-*.tar.gz
+            SHA256SUMS.*
+
+  windows:
+    name: windows-x86_64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: build
+        run: cargo build --release --locked
+      - name: version check
+        run: ./target/release/pcbk.exe -V
+      - name: package
+        shell: pwsh
+        run: |
+          $size = (Get-Item target/release/pcbk.exe).Length
+          Write-Host "pcbk is $size bytes"
+          Compress-Archive -Path target/release/pcbk.exe -DestinationPath "pcbk-${{ github.ref_name }}-windows-x86_64.zip"
+          $h = (Get-FileHash "pcbk-${{ github.ref_name }}-windows-x86_64.zip" -Algorithm SHA256).Hash.ToLower()
+          "$h  pcbk-${{ github.ref_name }}-windows-x86_64.zip" | Out-File -Encoding ascii "SHA256SUMS.windows-x86_64"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x86_64
+          path: |
+            pcbk-*.zip
+            SHA256SUMS.*
+
+  publish:
+    needs: [unix, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: merge checksums
+        run: |
+          ls -l dist
+          cat dist/SHA256SUMS.* | sort -k2 > dist/SHA256SUMS
+          cat dist/SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
           files: |
-            pcbk-${{ github.ref_name }}-linux-x86_64.tar.gz
-            SHA256SUMS
+            dist/pcbk-*.tar.gz
+            dist/pcbk-*.zip
+            dist/SHA256SUMS
