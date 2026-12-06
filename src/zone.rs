@@ -83,7 +83,7 @@ pub fn outline(b: &PlacedBoard, p: &Pour) -> Poly {
     let mut poly: Poly = Vec::new();
     poly.push((x0 + r, y0));
     poly.push((x1 - r, y0));
-    let mut arc = |cx: f64, cy: f64, start_deg: f64, poly: &mut Poly| {
+    let arc = |cx: f64, cy: f64, start_deg: f64, poly: &mut Poly| {
         for i in 1..=STEPS {
             let t = start_deg + (90.0 * i as f64 / STEPS as f64);
             let (s, c) = t.to_radians().sin_cos();
@@ -134,13 +134,6 @@ pub fn area(poly: &Poly) -> f64 {
 /// Spokes that join a poured-net pad to the plane. Returned as axis-aligned
 /// rectangles in board coordinates: the horizontal pair plus the vertical pair,
 /// each long enough to reach past the clearance ring on both sides.
-/// How far a spoke has to run, measured from the pad centre, before it is
-/// clear of the relief gap and the fill margin and lands on the plane.
-pub fn spoke_reach(pad: &crate::board::AbsPad, p: &Pour) -> f64 {
-    let (hw, hh) = (pad.w / 2.0, pad.h / 2.0);
-    hw.max(hh) + p.clearance + p.thermal_gap.min(p.clearance) + 0.4
-}
-
 pub fn thermal_spokes(pad: &crate::board::AbsPad, p: &Pour) -> Vec<(f64, f64, f64, f64)> {
     let (hw, hh) = (pad.w / 2.0, pad.h / 2.0);
     // Reach past the relief *and* past the fill margin: the plane is pulled

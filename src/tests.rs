@@ -484,7 +484,8 @@ fn schematic_picks_a_symbol_shape_from_the_reference() {
     .unwrap();
     let sch = crate::schematic::to_kicad_sch(&nl);
     for want in ["pcbk:R", "pcbk:C", "pcbk:LED", "pcbk:D", "pcbk:Y", "pcbk:BLOCK8"] {
-        assert!(sch.contains(&format!("(symbol \"{want}\"")), "missing symbol {want}");
+        // block symbols carry a content tag once pin names are known
+        assert!(sch.contains(&format!("(symbol \"{want}")), "missing symbol {want}");
     }
     // bodies differ per kind: the diode is a closed triangle, the resistor a box
     assert!(sch.contains("(polyline (pts (xy -1.27 -1.27) (xy -1.27 1.27) (xy 1.27 0) (xy -1.27 -1.27))"),

@@ -223,7 +223,7 @@ pub fn render_with(pcb: &PlacedBoard, layer: Layer, opts: &Opts) -> String {
         let pen = if layer == Layer::Edge { 0.10 } else { 0.15 };
         let a = Aperture::Circle(pen);
         apertures.insert(a.key(), (10, a));
-        next_code = 11;
+        // silk and edge layers allocate nothing else: every stroke uses D10
     } else {
         for p in &pads {
             let a = pad_aperture(p, expand);

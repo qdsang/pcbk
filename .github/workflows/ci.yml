@@ -1,0 +1,22 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: build
+        run: cargo build --release --locked
+      - name: test
+        run: cargo test --release --locked
+      - name: binary size
+        run: |
+          ls -l target/release/pcbk
+          size=$(stat -c%s target/release/pcbk)
+          echo "pcbk is $size bytes"

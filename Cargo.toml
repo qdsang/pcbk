@@ -2,7 +2,12 @@
 name = "pcbk"
 version = "0.1.0"
 edition = "2021"
-description = "Headless, deterministic PCB builder: netlist -> .kicad_pcb -> DRC"
+description = "Headless, deterministic PCB builder: netlist -> .kicad_pcb -> DRC -> fab files"
+license = "MIT"
+readme = "README.md"
+authors = ["pcbk contributors"]
+keywords = ["pcb", "kicad", "eda", "gerber", "drc"]
+categories = ["command-line-utilities", "development-tools"]
 
 [[bin]]
 name = "pcbk"

@@ -1,3 +1,6 @@
 /target
 /examples/verify
 *.rpt
+
+/build
+/logs

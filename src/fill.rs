@@ -50,7 +50,6 @@ struct Blocker {
     thermal: Vec<R>,
     segs: Vec<(f64, f64, f64, f64, f64)>,
     dots: Vec<(f64, f64, f64)>,
-    net: usize,
 }
 
 impl Blocker {
@@ -147,7 +146,7 @@ pub fn fill(b: &PlacedBoard, p: &Pour, back: bool) -> Vec<Vec<(f64, f64)>> {
         dots.push((v.x, v.y, v.size / 2.0 + p.clearance + MARGIN));
     }
 
-    let blocker = Blocker { hard, thermal, segs, dots, net: p.net_index };
+    let blocker = Blocker { hard, thermal, segs, dots };
 
     // 0 = no copper, 1 = copper, 2 = reached from a poured pad
     let mut grid = vec![0u8; nx * ny];

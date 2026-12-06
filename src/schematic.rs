@@ -225,7 +225,7 @@ fn block_sym(n: usize, names: &[String]) -> Sym {
 fn block_sym_nums(nums: &[String], names: &[String]) -> Sym {
     let n = nums.len();
     let g = geom(n);
-    let name = format!("BLOCK{n}");
+    let name = format!("BLOCK{n}{}", sym_tag(nums, names));
     let top = g.top_y + PITCH;
     let bottom = g.bottom_y - PITCH;
     let mut s = header(&name, top, bottom);
@@ -958,6 +958,61 @@ fn instance(part: &Part, s: &Sym, x: f64, y: f64, id: usize) -> String {
         uuid(0),
         esc(&part.reference)
     ));
+    o
+}
+
+
+/// Short content tag so two six-pin parts with different pin names do not
+/// collide on one `BLOCK6`. Without it the library holds whichever variant was
+/// written last and KiCad reports the other as "modified in library".
+fn sym_tag(nums: &[String], names: &[String]) -> String {
+    let mut hasher: u64 = 0xcbf29ce484222325;
+    for s in nums.iter().chain(names.iter()) {
+        for b in s.as_bytes() {
+            hasher ^= *b as u64;
+            hasher = hasher.wrapping_mul(0x100000001b3);
+        }
+        hasher ^= 0x1f;
+        hasher = hasher.wrapping_mul(0x100000001b3);
+    }
+    if names.iter().all(|n| n.is_empty()) {
+        return String::new();
+    }
+    format!("_{:06x}", hasher & 0xffffff)
+}
+
+/// Symbols for one design, exactly as the schematic embeds them.
+///
+/// `to_kicad_sym_full` carries one empty-named variant of every pin count,
+/// which is right for an install-once library but can never match a schematic
+/// that shows real pin names. Building the library from the netlist makes the
+/// two byte-identical, and that is what ERC's `lib_symbol_issues` compares.
+pub fn to_kicad_sym_for(nl: &crate::model::Netlist) -> String {
+    let mut defs: Vec<Sym> = Vec::new();
+    for k in [
+        SymKind::Resistor,
+        SymKind::Capacitor,
+        SymKind::Inductor,
+        SymKind::Diode,
+        SymKind::Led,
+        SymKind::Crystal,
+        SymKind::TwoPin,
+    ] {
+        defs.push(make_sym(k, 2, &[]));
+    }
+    for part in &nl.parts {
+        let sym = sym_for(nl, part);
+        if !defs.iter().any(|d| d.name == sym.name) {
+            defs.push(sym);
+        }
+    }
+    let mut o = String::new();
+    o.push_str("(kicad_symbol_lib (version 20231120) (generator pcbk)\n");
+    for d in &defs {
+        let body = d.def.replacen(&format!("\"{}\"", lib_id(&d.name)), &format!("\"{}\"", d.name), 1);
+        o.push_str(&body);
+    }
+    o.push_str(")\n");
     o
 }
 

@@ -41,15 +41,23 @@ fn usage() -> String {
         "  pcbk parse <file.kicad_pcb>          # L0 syntax check only",
         "  pcbk svg <file.kicad_pcb> -o <out.svg> [--scale 10]",
         "  pcbk lib <netlist.nl> -o <dir>        # emit .kicad_mod + fp-lib-table",
+        "  pcbk sch <netlist.nl> -o <out.kicad_sch> [--pages auto|N]",
+        "  pcbk symlib [netlist.nl] -o <dir> [--install]  # symbols for ERC",
         "  pcbk gerber <file.kicad_pcb> -o <dir> # export Gerber + Excellon",
+        "  pcbk bom <file.kicad_pcb> -o <bom.csv>",
+        "  pcbk pos <file.kicad_pcb> -o <pos.csv>",
         "  pcbk dsn <board> -o <out.dsn>         # Specctra session for a router",
         "  pcbk import-ses <board> <route.ses> -o <out.kicad_pcb>",
+        "  pcbk mcp                             # MCP server over stdio",
         "  pcbk mcp-schema                      # MCP tool definitions as JSON",
         "",
         "NETLIST:",
         "  board 80 60 [thickness]",
         "  part <ref> <value> <footprint> [@ <x> <y> [rot]]",
         "  net <name> <ref>.<pin> ...",
+        "  pin <ref>.<pin> <name>              # schematic pin label",
+        "  pour <net> [top|bottom|both]        # ground plane",
+        "  title / rev / company / date        # title block",
         "",
         "FOOTPRINT: 0402 0603 0805 1206",
         "           soic:<pins>:p<pitch>:w<span>:l<lead_w>",
@@ -640,6 +648,7 @@ fn cmd_symlib(args: &[String]) -> ExitCode {
         eprintln!("symlib: missing -o <dir>");
         return ExitCode::from(2);
     };
+    let mut designed: Option<model::Netlist> = None;
     if let Some(input) = &input {
         let src = match fs::read_to_string(input) {
             Ok(s) => s,
@@ -648,9 +657,12 @@ fn cmd_symlib(args: &[String]) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        if let Err(e) = model::parse_netlist(&src) {
-            eprintln!("symlib: netlist error: {}", e);
-            return ExitCode::FAILURE;
+        match model::parse_netlist(&src) {
+            Ok(nl) => designed = Some(nl),
+            Err(e) => {
+                eprintln!("symlib: netlist error: {}", e);
+                return ExitCode::FAILURE;
+            }
         }
     }
     if let Err(e) = fs::create_dir_all(&dir) {
@@ -658,7 +670,12 @@ fn cmd_symlib(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     }
     let lib = format!("{}/pcbk.kicad_sym", dir);
-    let text = schematic::to_kicad_sym_full();
+    // A netlist argument means "this design's library": same symbols, same pin
+    // names, so ERC sees no drift. Without one, emit the generic set.
+    let text = match &designed {
+        Some(nl) => schematic::to_kicad_sym_for(nl),
+        None => schematic::to_kicad_sym_full(),
+    };
     if let Err(e) = fs::write(&lib, &text) {
         eprintln!("symlib: cannot write {}: {}", lib, e);
         return ExitCode::FAILURE;

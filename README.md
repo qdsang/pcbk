@@ -20,11 +20,11 @@ pcbk 只做这三件事，把渲染、拖拽、布线器全部砍掉。**它不�
 
 | 指标 | 数值 |
 |---|---|
-| 二进制体积 | 941 KB（964112 字节，无外部动态库） |
-| MCP 工具 schema | 2597 字节 / 约 721 token，4 个工具 |
-| 样板板构建 | 8 器件 / 26 焊盘 / 8 网络，8068 字节，1.33 ms |
-| 端到端案例 | 32 器件 / 124 焊盘 / 26 网络，100×75 板，7.5 ms |
-| 确定性 | 同输入两次构建 sha256 完全一致（`4d1bceb1035969b0…`） |
+| 二进制体积 | 947 KB（970160 字节，无外部动态库） |
+| MCP 工具 schema | 3097 字节 / 约 860 token，4 个工具 |
+| 样板板构建 | 8 器件 / 26 焊盘 / 8 网络，8170 字节，3.6 ms |
+| 端到端案例 | 32 器件 / 124 焊盘 / 26 网络，100×75 板，46133 字节，120 ms（含自算铺铜填充） |
+| 确定性 | 同输入两次构建 sha256 完全一致（`acddd7d6e16d5ff5…`） |
 | 单元测试 | 52 项全部通过 |
 | 第三方解析 | kiutils 独立读取成功，网络连接 8/8 与网表一致 |
 | 官方验证 | KiCad 8.0.9 `kicad-cli pcb drc`：**0 违规、0 未布线**（布线后） |
@@ -33,6 +33,8 @@ pcbk 只做这三件事，把渲染、拖拽、布线器全部砍掉。**它不�
 | Gerber 对账 | 6 层 + 钻孔，逐对象坐标与孔径尺寸与官方导出器**完全一致** |
 
 ## 用法
+
+只需要 Rust（1.70+），没有系统依赖，单个二进制。
 
 ```bash
 cargo build --release
@@ -61,6 +63,8 @@ cargo build --release
 # 只打印工具定义
 ./target/release/pcbk mcp-schema
 ```
+
+构建、DRC、Gerber、原理图、MCP 全部只靠这个二进制。KiCad 8 只在两类地方用到，都是**可选的核对环节**：跑 `scripts/verify.sh` 做官方的逐项对账，以及用编辑器打开生成的文件看。`scripts/route.sh` 还需要 Java 17 + freerouting + Xvfb（布线器是外部的，pcbk 只负责前后两端的格式）。
 
 ### 网表格式
 
@@ -358,6 +362,8 @@ netlist   7 nets / 24 pins match KiCad's exported netlist
 ```bash
 ./target/release/pcbk symlib examples/demo.nl -o out/sym --install
 ```
+
+传了网表就只生成**这份设计**用到的符号，引脚名与原理图内嵌的那份逐字节一致——ERC 的 `lib_symbol_issues` 比的正是这个，库里放通用变体永远对不上。符号名带内容指纹（`BLOCK8_3fa2c1`），两个同引脚数、不同引脚名的器件不会再撞到同一个定义。
 
 生成 `out/sym/pcbk.kicad_sym` 和一个项目级 `sym-lib-table`；`--install` 再把**绝对路径**写进全局表 `~/.config/kicad/8.0/sym-lib-table`。必须绝对：KiCad 按自己的 cwd 解析相对 uri，写相对路径就是静默加载失败。注册后 ERC 的 `lib_symbol_issues` 归零，只剩真实的 `pin_not_connected`。
 

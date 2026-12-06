@@ -1,0 +1,33 @@
+# 变更记录
+
+## 0.1.0 — 2026-12-06
+
+首个可发布版本。一条命令把声明式网表编译成 KiCad 板文件，给出可判定的 DRC 结论，并导出制造文件；全链路不打开 GUI，不需要 license。
+
+### 引擎
+
+- **L0 语法层**：自带 S-expression 读写，能解析任意 KiCad 板文件，不依赖 KiCad 库。
+- **L1 语义层**：网表模型（器件 / 网络 / 引脚名 / 铺铜请求 / 标题栏），封装按 IPC-7351 参数现算，不建库。
+- **L2 几何层**：布局、板框（圆角）、丝印单线字体与避让、铺铜轮廓。
+- **L3 制造层**：DRC（间距 / 板边 / 环宽 / 孔径 / 重复位号 / 丝印压焊盘）、Gerber + Excellon、BOM、贴片坐标。
+- **L4 Agent 层**：MCP stdio 服务，4 个工具，schema 3.1 KB。
+
+### 铺铜自己算
+
+`filled_polygon` 由 pcbk 在 0.2mm 栅格上做布尔得到，不再调用 `pcbnew` 的 `ZONE_FILLER`。顺序是：铺满 → 挖外来铜 → 清一格宽细条 → 打热焊盘辐条 → 从 GND 焊盘泛滥剪孤岛 → 给封闭孔洞开走廊 → 边界追踪成环 → Douglas-Peucker 简化（0.14mm）。轮廓因此没有 0.2mm 的直角锯齿。
+
+### 布线
+
+自己导 Specctra DSN、自己回读 SES，中间用 freerouting 做实际布线。`scripts/route.sh` 只需 pcbk + java 17 + freerouting + Xvfb。
+
+### 原理图
+
+从同一份网表出 `.kicad_sch`：按位号画真实符号、引脚名、标题栏、纸张自适应、`--pages auto` 自动分页、跨行连线。`symlib` 按设计生成符号库并注册到 KiCad 全局表，ERC 的 `lib_symbol_issues` 归零。
+
+### 验证
+
+- 与 KiCad 8.0.9 全链路对账：DRC、Gerber、钻孔、BOM、坐标文件、网表往返。
+- `scripts/verify.sh` 9 个用例（A–I），含 32 器件端到端案例。
+- `cargo test` 52 项。
+- 32 器件板：408 走线 / 12 过孔 / 12 填充多边形，KiCad DRC 0 违规 0 未连。
+- 确定性：同输入两次构建 sha256 一致。
