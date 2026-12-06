@@ -311,8 +311,15 @@ pub fn to_kicad_pcb_with(b: &PlacedBoard, mask_clearance: f64) -> String {
             let layer_name = if back { "B.Cu" } else { "F.Cu" };
             for ring in crate::fill::fill(b, pour, back) {
                 o.push_str(&format!("    (filled_polygon\n      (layer \"{}\")\n      (pts\n", layer_name));
-                for (x, y) in ring {
+                for &(x, y) in &ring {
                     o.push_str(&format!("        (xy {} {})\n", fmt_num(x), fmt_num(y)));
+                }
+                // KiCad writes a closed ring: the last point repeats the first.
+                // An unclosed one still renders, but it is not the same file.
+                if let (Some(&(fx, fy)), Some(&(lx, ly))) = (ring.first(), ring.last()) {
+                    if (fx - lx).abs() > 1e-9 || (fy - ly).abs() > 1e-9 {
+                        o.push_str(&format!("        (xy {} {})\n", fmt_num(fx), fmt_num(fy)));
+                    }
                 }
                 o.push_str("      )\n    )\n");
             }

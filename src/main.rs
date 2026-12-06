@@ -27,8 +27,23 @@ mod zone;
 mod tests;
 
 use std::fs;
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::Instant;
+
+/// Write `data` to `path`, creating any missing parent directories first.
+/// Every output flag accepts a path that does not exist yet; making the caller
+/// `mkdir -p` by hand was a papercut that showed up the moment a script wrote
+/// into a fresh directory.
+fn write_out<P: AsRef<Path>, D: AsRef<[u8]>>(path: P, data: D) -> std::io::Result<()> {
+    let p = path.as_ref();
+    if let Some(dir) = p.parent() {
+        if !dir.as_os_str().is_empty() {
+            fs::create_dir_all(dir)?;
+        }
+    }
+    fs::write(p, data)
+}
 
 fn usage() -> String {
     [
@@ -141,7 +156,7 @@ fn cmd_dsn(args: &[String]) -> ExitCode {
         .unwrap_or("board")
         .to_string();
     let txt = dsn::export(&placed, &name);
-    if let Err(e) = fs::write(&out, &txt) {
+    if let Err(e) = write_out(&out, &txt) {
         eprintln!("dsn: write {}: {}", out, e);
         return ExitCode::from(1);
     }
@@ -192,7 +207,7 @@ fn cmd_import_ses(args: &[String]) -> ExitCode {
     let track_count = routes.iter().map(|r| r.pts.len().saturating_sub(1)).sum::<usize>();
     ses::apply(&mut placed, &routes, &vias);
     let txt = board::to_kicad_pcb(&placed);
-    if let Err(e) = fs::write(&out, &txt) {
+    if let Err(e) = write_out(&out, &txt) {
         eprintln!("import-ses: write {}: {}", out, e);
         return ExitCode::from(1);
     }
@@ -249,7 +264,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
         .and_then(|v| v.parse::<f64>().ok())
         .unwrap_or(board::MASK_CLEARANCE);
     let text = board::to_kicad_pcb_with(&placed, mask);
-    if let Err(e) = fs::write(&out, &text) {
+    if let Err(e) = write_out(&out, &text) {
         eprintln!("build: cannot write {}: {}", out, e);
         return ExitCode::FAILURE;
     }
@@ -460,7 +475,7 @@ fn cmd_svg(args: &[String]) -> ExitCode {
         }
     };
     let scale = arg_value(args, "--scale").and_then(|s| s.parse::<f64>().ok()).unwrap_or(10.0);
-    if let Err(e) = fs::write(&out, viz::to_svg(&b, scale)) {
+    if let Err(e) = write_out(&out, viz::to_svg(&b, scale)) {
         eprintln!("svg: cannot write {}: {}", out, e);
         return ExitCode::FAILURE;
     }
@@ -516,14 +531,14 @@ fn cmd_lib(args: &[String]) -> ExitCode {
     let files = lib_export::collect(&specs);
     for (name, text) in &files {
         let path = format!("{}/{}.kicad_mod", pretty, name);
-        if let Err(e) = fs::write(&path, text) {
+        if let Err(e) = write_out(&path, text) {
             eprintln!("lib: cannot write {}: {}", path, e);
             return ExitCode::FAILURE;
         }
     }
     let table = lib_export::fp_lib_table("pcbk", "pcbk.pretty");
     let table_path = format!("{}/fp-lib-table", dir);
-    if let Err(e) = fs::write(&table_path, &table) {
+    if let Err(e) = write_out(&table_path, &table) {
         eprintln!("lib: cannot write {}: {}", table_path, e);
         return ExitCode::FAILURE;
     }
@@ -590,7 +605,7 @@ fn cmd_gerber(args: &[String]) -> ExitCode {
     for l in layers {
         let text = gerber::layer_file_with(&b, l, &opts);
         let out = format!("{}/{}-{}", dir, stem, l.file_suffix());
-        if let Err(e) = fs::write(&out, &text) {
+        if let Err(e) = write_out(&out, &text) {
             eprintln!("gerber: cannot write {}: {}", out, e);
             return ExitCode::FAILURE;
         }
@@ -598,7 +613,7 @@ fn cmd_gerber(args: &[String]) -> ExitCode {
     }
     let drl = gerber::drill(&b);
     let out = format!("{}/{}.drl", dir, stem);
-    if let Err(e) = fs::write(&out, &drl) {
+    if let Err(e) = write_out(&out, &drl) {
         eprintln!("gerber: cannot write {}: {}", out, e);
         return ExitCode::FAILURE;
     }
@@ -632,7 +647,7 @@ fn cmd_bom(args: &[String]) -> ExitCode {
         }
     };
     let csv = manufacturing::bom_csv(&b);
-    if let Err(e) = fs::write(&out, &csv) {
+    if let Err(e) = write_out(&out, &csv) {
         eprintln!("bom: cannot write {}: {}", out, e);
         return ExitCode::FAILURE;
     }
@@ -657,7 +672,7 @@ fn cmd_pos(args: &[String]) -> ExitCode {
         }
     };
     let csv = manufacturing::position_csv(&b);
-    if let Err(e) = fs::write(&out, &csv) {
+    if let Err(e) = write_out(&out, &csv) {
         eprintln!("pos: cannot write {}: {}", out, e);
         return ExitCode::FAILURE;
     }
@@ -701,12 +716,12 @@ fn cmd_symlib(args: &[String]) -> ExitCode {
         Some(nl) => schematic::to_kicad_sym_for(nl),
         None => schematic::to_kicad_sym_full(),
     };
-    if let Err(e) = fs::write(&lib, &text) {
+    if let Err(e) = write_out(&lib, &text) {
         eprintln!("symlib: cannot write {}: {}", lib, e);
         return ExitCode::FAILURE;
     }
     let table = schematic::sym_lib_table("${KIPRJMOD}/pcbk.kicad_sym");
-    if let Err(e) = fs::write(format!("{}/sym-lib-table", dir), &table) {
+    if let Err(e) = write_out(format!("{}/sym-lib-table", dir), &table) {
         eprintln!("symlib: cannot write sym-lib-table: {}", e);
         return ExitCode::FAILURE;
     }
@@ -788,7 +803,7 @@ fn install_global_lib_table(
     } else {
         format!("({root_tag}\n{entry})\n")
     };
-    fs::write(&path, body).map_err(|e| format!("{}: {}", path.display(), e))?;
+    write_out(&path, body).map_err(|e| format!("{}: {}", path.display(), e))?;
     Ok(path.display().to_string())
 }
 
@@ -833,13 +848,13 @@ fn cmd_sch(args: &[String]) -> ExitCode {
             .unwrap_or_else(|| "sheet".into());
         let dir = std::path::Path::new(&out).parent().map(|p| p.to_path_buf()).unwrap_or_default();
         let h = schematic::to_hierarchy(&nl, n, &stem);
-        if let Err(e) = fs::write(&out, &h.top) {
+        if let Err(e) = write_out(&out, &h.top) {
             eprintln!("sch: cannot write {}: {}", out, e);
             return ExitCode::FAILURE;
         }
         for (i, page) in h.pages.iter().enumerate() {
             let p = dir.join(format!("{stem}_p{}.kicad_sch", i + 1));
-            if let Err(e) = fs::write(&p, page) {
+            if let Err(e) = write_out(&p, page) {
                 eprintln!("sch: cannot write {}: {}", p.display(), e);
                 return ExitCode::FAILURE;
             }
@@ -855,7 +870,7 @@ fn cmd_sch(args: &[String]) -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let text = schematic::to_kicad_sch(&nl);
-    if let Err(e) = fs::write(&out, &text) {
+    if let Err(e) = write_out(&out, &text) {
         eprintln!("sch: cannot write {}: {}", out, e);
         return ExitCode::FAILURE;
     }

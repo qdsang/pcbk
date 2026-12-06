@@ -1,5 +1,15 @@
 # 变更记录
 
+## 未发布
+
+### 修正
+
+- `filled_polygon` 现在显式闭合（末点重复首点），与 KiCad 自己写出的格式一致。之前不闭合也能渲染，但文件不同。
+- 输出路径的父目录不存在时自动创建。之前 `pcbk sch ... -o new/dir/x.kicad_sch` 直接报 `No such file or directory`。
+- `sch --pages` 单页时输出 `1 page`，不再打印 `1 pages`。
+- `examples/gap01.nl` 入库。它是 `verify.sh` 的固定输入，原先只在本地生成过，新克隆的仓库跑对账会在 Case B 断掉。
+- 新增 `scripts/selfcheck.sh`：不需要 KiCad、freerouting、Java，只用二进制跑 9 组自证检查。
+
 ## 0.1.0 — 2026-12-06
 
 首个可发布版本。一条命令把声明式网表编译成 KiCad 板文件，给出可判定的 DRC 结论，并导出制造文件；全链路不打开 GUI，不需要 license。

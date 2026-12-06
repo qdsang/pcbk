@@ -27,8 +27,8 @@ pcbk 只做这三件事，把渲染、拖拽、布线器全部砍掉。**它不�
 | 二进制体积 | 951 KB（973360 字节，无外部动态库） |
 | MCP 工具 schema | 3097 字节 / 约 860 token，4 个工具 |
 | 样板板构建 | 8 器件 / 26 焊盘 / 8 网络，8170 字节，3.6 ms |
-| 端到端案例 | 32 器件 / 124 焊盘 / 26 网络，100×75 板，46133 字节，120 ms（含自算铺铜填充） |
-| 确定性 | 同输入两次构建 sha256 完全一致（`acddd7d6e16d5ff5…`） |
+| 端到端案例 | 32 器件 / 124 焊盘 / 26 网络，100×75 板，46175 字节，约 90 ms（含自算铺铜填充） |
+| 确定性 | 同输入两次构建 sha256 完全一致（`94684616999c48be…`） |
 | 单元测试 | 52 项全部通过 |
 | 第三方解析 | kiutils 独立读取成功，网络连接 8/8 与网表一致 |
 | 官方验证 | KiCad 8.0.9 `kicad-cli pcb drc`：**0 违规、0 未布线**（布线后） |
@@ -490,6 +490,18 @@ src/outline.rs   L3  板框几何（直线 + 圆角弧），板文件与 Gerber 
 
 ## 验证口径
 
+**pcbk 运行时不依赖 KiCad。** 二进制只链接 libc/libm，`ldd` 看不到任何 KiCad 库，源码里也没有一处 `Command::new("kicad-cli")`——所有几何（铺铜、热焊、Gerber、SVG、坐标文件）都是自己算的。
+
+KiCad 只出现在一个地方：`scripts/verify.sh`，那是**对账套件**，专门拿官方引擎当裁判，逐对象比 pcbk 的输出。裁判当然得独立，被测对象自己给自己打分没有意义。
+
+不想装 KiCad 也能完整自证：`scripts/selfcheck.sh` 只用一个二进制跑 9 组检查（构建、DRC 正反例、两次构建字节一致、Gerber 层集、装配文件、MCP、原理图网格、铺铜环闭合、32 器件端到端），不需要 KiCad / freerouting / Java。
+
+```
+$ bash scripts/selfcheck.sh
+...
+SELF-CHECK PASSED (no KiCad needed)
+```
+
 - 内部：`cargo test`（52 项），覆盖 S-expr 往返、封装几何、网表非法输入、字节级确定性、DRC 正负用例、原理图符号与库一致性。
 - 外部：用 Python 的 `kiutils` 独立解析生成文件，核对器件数、焊盘数、网络连接。
 - **官方引擎对账**：`scripts/verify.sh` 九个用例（A–I）在 KiCad 8.0.9 上全过，覆盖 DRC、Gerber/钻孔逐对象、圆角板框、MCP stdio、BOM/坐标文件、铺铜、原理图往返与 ERC、32 器件端到端。下面只列其中最关键的三个：
@@ -498,7 +510,7 @@ src/outline.rs   L3  板框几何（直线 + 圆角弧），板文件与 Gerber 
   |---|---|---|---|
   | 合规板（8 器件） | 0 违规 | 0 几何违规 | 一致 |
   | 0.1mm 焊盘间距 | `CLEARANCE measured=0.100` | `clearance actual 0.1000 mm` | 数值零误差 |
-  | Gerber 六层 + 钻孔 | 逐对象坐标 | 逐对象坐标 | 全 match |
+  | Gerber 七层 + 钻孔 | 逐对象坐标 | 逐对象坐标 | 全 match |
 
   官方报告里仍会出现 `lib_footprint_issues`（封装库未注册）与 `unconnected_items`（未布线，本就不做），两者都不属于几何规则。
 

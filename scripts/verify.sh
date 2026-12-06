@@ -20,8 +20,13 @@ BIN=./target/release/pcbk
 OUT=examples/verify
 mkdir -p "$OUT"
 
+# KiCad is here on purpose: this suite is the referee, not a dependency. pcbk
+# never shells out to it. On a machine with no KiCad at all, run
+# scripts/selfcheck.sh — that one proves the binary stands on its own.
 if ! command -v kicad-cli >/dev/null 2>&1; then
-  echo "SKIP: kicad-cli not installed"
+  echo "SKIP: kicad-cli not installed."
+  echo "      scripts/verify.sh diffs pcbk against KiCad's own engine, so it needs one."
+  echo "      For a run that needs nothing but the binary: bash scripts/selfcheck.sh"
   exit 2
 fi
 if [ ! -x "$BIN" ]; then
@@ -53,7 +58,7 @@ PY
 
 echo
 echo "=== Case B: 0.1 mm pad gap (expect both engines to fail) ==="
-$BIN build "$OUT/gap01.nl" -o "$OUT/gap01.kicad_pcb" --drc | grep -E "CLEARANCE|RESULT"
+$BIN build examples/gap01.nl -o "$OUT/gap01.kicad_pcb" --drc | grep -E "CLEARANCE|RESULT"
 kicad-cli pcb drc --output "$OUT/gap01_drc.rpt" "$OUT/gap01.kicad_pcb" >/dev/null 2>&1
 echo "--- kicad says ---"
 grep -A1 "\[clearance\]" "$OUT/gap01_drc.rpt" | head -2
