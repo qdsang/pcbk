@@ -37,6 +37,10 @@ else
   SHA() { shasum -a 256 "$@"; }
 fi
 
+# BSD `wc` (macOS) right-pads its counts to 7 columns, so `8` comes back as
+# "      8" — strip spaces or every string compare below fails there.
+cnt() { wc -l | tr -d ' '; }
+
 fail=0
 chk() { # chk <label> <actual> <expected>
   if [ "$2" = "$3" ]; then
@@ -90,7 +94,7 @@ chk "gerber byte-stable" "$(cd "$OUT/g1" && SHA * | sort | SHA | cut -c1-16)" \
 echo
 echo "=== 4. fab output layer set ==="
 ls "$OUT/g1" | sed 's/^/  /'
-chk "layer files" "$(ls "$OUT/g1" | wc -l)" 8   # 7 gerber + 1 drill
+chk "layer files" "$(ls "$OUT/g1" | cnt)" 8   # 7 gerber + 1 drill
 for suffix in F_Cu B_Cu F_Mask B_Mask F_Paste F_Silkscreen Edge_Cuts; do
   if ! ls "$OUT/g1" | grep -q -- "-$suffix\."; then
     printf '  FAIL  missing layer %s\n' "$suffix"; fail=1
@@ -132,10 +136,10 @@ echo
 echo "=== 7. schematic ==="
 $BIN sch examples/demo.nl -o "$OUT/sch/demo.kicad_sch" --pages auto | sed 's/^/  /'
 $BIN symlib examples/demo.nl -o "$OUT/sch/sym" | sed 's/^/  /'
-pages=$(ls "$OUT/sch"/demo_p*.kicad_sch 2>/dev/null | wc -l)
+pages=$(ls "$OUT/sch"/demo_p*.kicad_sch 2>/dev/null | cnt)
 chk "demo pages" "$pages" 1
 $BIN sch examples/node.nl -o "$OUT/sch/node.kicad_sch" --pages auto | sed 's/^/  /'
-pages=$(ls "$OUT/sch"/node_p*.kicad_sch 2>/dev/null | wc -l)
+pages=$(ls "$OUT/sch"/node_p*.kicad_sch 2>/dev/null | cnt)
 chk "node pages" "$pages" 2
 # every pin endpoint has to land on the 1.27 mm grid or KiCad will not connect it
 offgrid=$(python3 - "$OUT/sch" <<'PY'
@@ -186,7 +190,7 @@ echo
 echo "=== 9. 32-part board end to end ==="
 $BIN build examples/node.nl -o "$OUT/node.kicad_pcb" --drc | sed 's/^/  /'
 $BIN gerber "$OUT/node.kicad_pcb" -o "$OUT/node_gbr" | sed 's/^/  /'
-chk "node gerber files" "$(ls "$OUT/node_gbr" | wc -l)" 8
+chk "node gerber files" "$(ls "$OUT/node_gbr" | cnt)" 8
 
 echo
 if [ "$fail" -eq 0 ]; then
