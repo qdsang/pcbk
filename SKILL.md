@@ -5,7 +5,7 @@ description: 用声明式网表生成 KiCad 板文件、做几何 DRC、导出 G
 
 # pcbk
 
-把网表编译成 `.kicad_pcb`，给出可判定的 DRC 结论，并导出制造文件。无 GUI、无 license、单文件二进制 951 KB。
+把网表编译成 `.kicad_pcb`，给出可判定的 DRC 结论，并导出制造文件。无 GUI、无 license、单文件二进制 955 KB。
 
 ## 什么时候用
 
@@ -44,7 +44,7 @@ net <网络名> <位号>.<脚号> ...
 - 一个焊盘只能属于一个网络，冲突会直接报错并给出行号。
 - 脚号必须落在封装的实际焊盘数范围内。
 - `#` 开头是注释。
-- 圆角写成 `board 40 30 1.6 r3`，半径超过短边一半会被钳到一半（不能超过半个短边）。
+- 圆角写成 `board 40 30 1.6 r3`，半径必须 `0 <= r <= min(宽, 高) / 2`，超出直接报错。
 - 铺铜写成 `pour GND top`（或 `bottom` / `both`）。GND 焊盘用 4 条辐条热焊盘连接，非 GND 焊盘按 0.3mm 外扩挖空。
   `filled_polygon` 由 pcbk 自己在 0.2mm 栅格上算好，不需要在 KiCad 里按 B 重填；Gerber 与板文件用的是同一份填充。
 - 位号重复会直接报错（`DUPLICATE_REF`）；板子太挤导致位号压到焊盘会报 `SILK_OVER_PAD` 警告。
@@ -114,7 +114,8 @@ pcbk mcp        # JSON-RPC 2.0 over stdio，一行一个 JSON
 ## 已知边界
 
 - KiCad 8 文件格式（version 20240108）；更早/更晚版本未验证。
-- 生成的文件与 KiCad 8.0.9 逐项对账过：DRC、Gerber 七层、钻孔、BOM、坐标文件、原理图网表往返、ERC。对账脚本是 `scripts/verify.sh`，只能在本机装了 KiCad 的环境跑。
+- 生成的文件与 KiCad 8.0.9 逐项对账过：DRC、Gerber 七层、钻孔、BOM、坐标文件、原理图网表往返、ERC。
+- 运行时不依赖 KiCad。`scripts/selfcheck.sh` 只用一个二进制跑 9 组自检，裸机可用；`scripts/verify.sh` 是对账套件，需要 KiCad 当独立裁判。
 - 不布线：路由交给外部布线器（DSN 出去、SES 回来），pcbk 只负责两端格式。
 - 不判断电气正确性：DRC 只覆盖几何与工艺。
 - 不做 3D、不做多 zone/内层负片平面（四层板未支持）。

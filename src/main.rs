@@ -834,13 +834,22 @@ fn cmd_sch(args: &[String]) -> ExitCode {
     // page its own file, the file given by -o becomes the top sheet.
     // `--pages auto` (or 0) fills each sheet until it overflows; a number means
     // a fixed count per page
-    let pages: Option<usize> = arg_value(args, "--pages").map(|v| {
-        if v.eq_ignore_ascii_case("auto") {
-            0
-        } else {
-            v.parse().unwrap_or(0)
-        }
-    });
+    let pages: Option<usize> = match arg_value(args, "--pages") {
+        None => None,
+        Some(v) if v.eq_ignore_ascii_case("auto") => Some(0),
+        Some(v) => match v.parse::<usize>() {
+            Ok(n) => Some(n),
+            Err(_) => {
+                // Silently falling back to `auto` turned a typo into "why is my
+                // sheet not split the way I asked".
+                eprintln!(
+                    "sch: --pages expects `auto` or a parts-per-page number, got `{}`",
+                    v
+                );
+                return ExitCode::FAILURE;
+            }
+        },
+    };
     if let Some(n) = pages {
         let stem = std::path::Path::new(&out)
             .file_stem()

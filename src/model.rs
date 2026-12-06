@@ -13,6 +13,12 @@
 
 use crate::footprint::{parse_spec, FootprintSpec, Layer};
 
+/// Upper bound on board size, in mm. The pour fills a 0.2 mm grid, so area
+/// turns directly into memory: 1200 mm square is ~3.6e7 cells per layer. Past
+/// that, a typo in the netlist looks like a hang or an out-of-memory kill
+/// rather than an error.
+pub const MAX_BOARD_MM: f64 = 1200.0;
+
 #[derive(Debug, Clone)]
 pub struct BoardSpec {
     pub width: f64,
@@ -139,6 +145,31 @@ pub fn parse_netlist(src: &str) -> Result<Netlist, String> {
                         board.thickness = t.parse().map_err(|_| err("bad thickness"))?;
                     }
                 }
+                // A non-positive size has no outline, so every downstream check
+                // would report "no Edge.Cuts" and blame the geometry instead of
+                // the input. Reject it here, where the line number is known.
+                for (what, v) in [("width", board.width), ("height", board.height)] {
+                    if !(v > 0.0 && v <= MAX_BOARD_MM) {
+                        return Err(err(&format!(
+                            "board {} must be 0 < {} <= {} mm, got {}",
+                            what, what, MAX_BOARD_MM, v
+                        )));
+                    }
+                }
+                const MAX_THICK: f64 = 6.0;
+                if !(board.thickness >= 0.4 && board.thickness <= MAX_THICK) {
+                    return Err(err(&format!(
+                        "thickness must be 0.4 ..= {} mm, got {}",
+                        MAX_THICK, board.thickness
+                    )));
+                }
+                let half_min = board.width.min(board.height) / 2.0;
+                if board.corner_r < 0.0 || board.corner_r > half_min {
+                    return Err(err(&format!(
+                        "corner radius must be 0 ..= {} mm, got {}",
+                        half_min, board.corner_r
+                    )));
+                }
             }
             "pour" => {
                 if toks.len() < 2 {
@@ -247,6 +278,12 @@ pub fn parse_netlist(src: &str) -> Result<Netlist, String> {
                     pin_owner.insert((r.to_string(), p.to_string()), name.clone());
                     pins.push((r.to_string(), p.to_string()));
                 }
+                // `net GND` with no pins used to produce an empty net that
+                // counted in the build summary but never reached the board
+                // file, so the numbers disagreed with what was written.
+                if pins.is_empty() {
+                    return Err(err(&format!("net `{}` has no pins", name)));
+                }
                 nets.push(Net { name, pins });
             }
             other => return Err(err(&format!("unknown directive `{}`", other))),
@@ -255,6 +292,16 @@ pub fn parse_netlist(src: &str) -> Result<Netlist, String> {
 
     if parts.is_empty() {
         return Err("netlist has no parts".into());
+    }
+    // A pour on a net that does not exist fills nothing and says nothing, so the
+    // board comes out with no copper plane at all and the run looks clean.
+    if let Some(p) = &pour {
+        if !nets.iter().any(|n| n.name == p.net) {
+            return Err(format!(
+                "pour net `{}` is not defined; add a `net {} ...` line",
+                p.net, p.net
+            ));
+        }
     }
     let mut nl = Netlist { board, parts, nets, pour, pin_names, title };
     auto_place(&mut nl);

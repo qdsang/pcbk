@@ -89,6 +89,38 @@ fn netlist_rejects_out_of_range_pin() {
 }
 
 #[test]
+fn netlist_rejects_bad_board_sizes() {
+    for src in [
+        "board -20 -20\npart R1 1k 0603\n",
+        "board 0 20\npart R1 1k 0603\n",
+        "board 20 5000\npart R1 1k 0603\n",
+    ] {
+        let err = model::parse_netlist(src).unwrap_err();
+        assert!(err.contains("board width") || err.contains("board height"), "unexpected error: {}", err);
+    }
+}
+
+#[test]
+fn netlist_rejects_bad_thickness_and_corner() {
+    let e = model::parse_netlist("board 20 20 0.1\npart R1 1k 0603\n").unwrap_err();
+    assert!(e.contains("thickness"), "unexpected error: {}", e);
+    let e = model::parse_netlist("board 20 20 1.6 r20\npart R1 1k 0603\n").unwrap_err();
+    assert!(e.contains("corner radius"), "unexpected error: {}", e);
+}
+
+#[test]
+fn netlist_rejects_empty_net() {
+    let err = model::parse_netlist("board 20 20\npart R1 1k 0603\nnet A\n").unwrap_err();
+    assert!(err.contains("no pins"), "unexpected error: {}", err);
+}
+
+#[test]
+fn netlist_rejects_pour_on_undefined_net() {
+    let err = model::parse_netlist("board 20 20\npart R1 1k 0603\npour GND\n").unwrap_err();
+    assert!(err.contains("not defined"), "unexpected error: {}", err);
+}
+
+#[test]
 fn build_is_byte_deterministic() {
     let src = "board 30 20\npart R1 1k 0603\npart C1 100n 0603\nnet A R1.1 C1.1\n";
     let nl = model::parse_netlist(src).unwrap();
