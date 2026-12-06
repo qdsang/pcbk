@@ -144,12 +144,14 @@ pad_wid = (lead_w + SIDE * 2.0).min(pitch - 0.2)
 
 ```bash
 ./target/release/pcbk lib examples/sample.nl -o out/
-./target/release/pcbk lib a.nl b.nl c.nl -o out/ --install   # 多个网表的并集，并注册到全局表
+./target/release/pcbk lib a.nl b.nl c.nl -o out/   # 多个网表的并集
 ```
 
-生成 `out/pcbk.pretty/*.kicad_mod` 和 `out/fp-lib-table`。板文件里的封装是内嵌的，不导库也能打开；导库的意义是让 KiCad 的 `lib_footprint_issues` 消失、并支持“从库更新封装”。
+生成 `out/pcbk.pretty/*.kicad_mod` 和 `out/fp-lib-table`。
 
-注意：项目级 `fp-lib-table` 需要同目录有 `.kicad_pro` 才会被读取；命令行 `kicad-cli` 只认全局表（`~/.config/kicad/8.0/fp-lib-table`），`--install` 做的就是把它写过去（绝对路径，相对路径 KiCad 会按自己的 cwd 解析然后静默失败）。
+这里要说清一件事，因为很容易被当成必需步骤：**DRC 不需要这个库**。`.kicad_pcb` 把每个封装的全部几何内嵌在自己的 `(footprint ...)` 段里，实测在完全没有库表的环境下（`HOME` 指向空目录）跑 `kicad-cli pcb drc`，`lib_footprint_issues` 是 0。
+
+导库的真实用途只有两个，都在 GUI 里：器件面板能浏览这些封装，以及"从库更新封装"这个菜单能用。`--install` 会往 `~/.config/kicad/8.0/fp-lib-table` 写一条绝对路径条目——这一步会改你的全局配置，脚本里不必跑。
 
 ## 制造文件导出
 
@@ -389,17 +391,16 @@ netlist   7 nets / 24 pins match KiCad's exported netlist
 
 ### 符号库注册
 
-`lib_symbols` 内嵌的定义能让文件自己打开，但 ERC 仍会报 `lib_symbol_issues`——符号不在任何已注册的库里。跟封装库那边是同一个坑，同一个解法：
+`.kicad_sch` 同样把符号定义内嵌在 `lib_symbols` 段里，所以 **ERC 也不需要外部库**：实测同一个原理图，装不装 `sym-lib-table`，`kicad-cli sch erc` 的输出完全一样（都是 4 条 `pin_not_connected`）。
 
 ```bash
-./target/release/pcbk symlib examples/demo.nl -o out/sym --install
+./target/release/pcbk symlib examples/demo.nl -o out/sym           # 只生成，够了
+./target/release/pcbk symlib examples/demo.nl -o out/sym --install # 顺便注册给 GUI
 ```
 
-传了网表就只生成**这份设计**用到的符号，引脚名与原理图内嵌的那份逐字节一致——ERC 的 `lib_symbol_issues` 比的正是这个，库里放通用变体永远对不上。符号名带内容指纹（`BLOCK8_3fa2c1`），两个同引脚数、不同引脚名的器件不会再撞到同一个定义。
+传了网表就只生成**这份设计**用到的符号，引脚名和原理图内嵌的那份逐字节一致，所以不会出现"符号被修改过"的提示。符号名带内容指纹（`BLOCK8_3fa2c1`），两个同引脚数、不同引脚名的器件不会撞到同一个定义。
 
-生成 `out/sym/pcbk.kicad_sym` 和一个项目级 `sym-lib-table`；`--install` 再把**绝对路径**写进全局表 `~/.config/kicad/8.0/sym-lib-table`。必须绝对：KiCad 按自己的 cwd 解析相对 uri，写相对路径就是静默加载失败。注册后 ERC 的 `lib_symbol_issues` 归零，只剩真实的 `pin_not_connected`。
-
-项目级 `sym-lib-table` 和 `fp-lib-table` 一样，只有同目录存在 `.kicad_pro` 时才被读，`kicad-cli` 更是只认全局表。
+`--install` 往 `~/.config/kicad/8.0/sym-lib-table` 写绝对路径——同样会改全局配置，只在你想在编辑器里手动改图时才需要。
 
 ### ERC 现状
 

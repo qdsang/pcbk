@@ -40,11 +40,11 @@ fail=0
 # knows the ones registered in its global fp-lib-table. Build the union and
 # point the table at it, or a fresh clone reports lib_footprint_issues on every
 # pad and the run fails for a reason that has nothing to do with pcbk.
-# Note: --install edits your *global* fp-lib-table (~/.config/kicad/8.0/), not
-# the project's. kicad-cli only resolves footprints through the global table,
-# so there is no way around it for DRC. Two entries appear there: pcbk's
-# generated library, and nothing else gets touched.
-$BIN lib examples/sample.nl examples/demo.nl examples/node.nl -o "$OUT/fplib" --install | sed 's/^/  /'
+# The library is generated (and its contents diffed against KiCad's in Case C),
+# but no fp-lib-table is installed. Measured on KiCad 8.0.9: `kicad-cli pcb drc`
+# reports zero lib_footprint_issues with no library table at all, because a
+# .kicad_pcb carries its footprints inline. The table only matters in the GUI.
+$BIN lib examples/sample.nl examples/demo.nl examples/node.nl -o "$OUT/fplib" | sed 's/^/  /'
 
 echo "=== Case A: clean board (expect 0 geometric violations on both sides) ==="
 $BIN build examples/sample.nl -o "$OUT/clean.kicad_pcb" --drc | grep RESULT
