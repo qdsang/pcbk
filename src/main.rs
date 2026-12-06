@@ -17,6 +17,7 @@ mod outline;
 mod sexpr;
 mod silk_font;
 mod viz;
+mod zone;
 
 #[cfg(test)]
 mod tests;

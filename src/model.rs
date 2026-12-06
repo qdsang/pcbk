@@ -51,6 +51,17 @@ pub struct Netlist {
     pub board: BoardSpec,
     pub parts: Vec<Part>,
     pub nets: Vec<Net>,
+    /// `pour <net> [top|bottom|both]` — one ground pour, optional.
+    pub pour: Option<PourRequest>,
+}
+
+/// Raw pour request, resolved to a net index later (the net table is only
+/// complete once every `net` line has been read).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PourRequest {
+    pub net: String,
+    pub top: bool,
+    pub bottom: bool,
 }
 
 impl Netlist {
@@ -87,6 +98,7 @@ pub fn parse_netlist(src: &str) -> Result<Netlist, String> {
     let mut board = BoardSpec::default();
     let mut parts: Vec<Part> = Vec::new();
     let mut nets: Vec<Net> = Vec::new();
+    let mut pour: Option<PourRequest> = None;
     // (ref, pin) -> net name, to catch a pad claimed by two nets
     let mut pin_owner: std::collections::HashMap<(String, String), String> =
         std::collections::HashMap::new();
@@ -112,6 +124,19 @@ pub fn parse_netlist(src: &str) -> Result<Netlist, String> {
                         board.thickness = t.parse().map_err(|_| err("bad thickness"))?;
                     }
                 }
+            }
+            "pour" => {
+                if toks.len() < 2 {
+                    return Err(err("pour needs `<net> [top|bottom|both]`"));
+                }
+                let which = toks.get(2).copied().unwrap_or("both");
+                let (top, bottom) = match which {
+                    "top" => (true, false),
+                    "bottom" => (false, true),
+                    "both" => (true, true),
+                    other => return Err(err(&format!("pour side must be top/bottom/both, got {other}"))),
+                };
+                pour = Some(PourRequest { net: toks[1].to_string(), top, bottom });
             }
             "part" => {
                 if toks.len() < 4 {
@@ -195,7 +220,7 @@ pub fn parse_netlist(src: &str) -> Result<Netlist, String> {
     if parts.is_empty() {
         return Err("netlist has no parts".into());
     }
-    let mut nl = Netlist { board, parts, nets };
+    let mut nl = Netlist { board, parts, nets, pour };
     auto_place(&mut nl);
     Ok(nl)
 }

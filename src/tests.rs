@@ -361,3 +361,73 @@ fn drc_flags_silk_when_the_board_is_packed() {
     let silk = r.violations.iter().filter(|v| v.rule == "SILK_OVER_PAD").count();
     assert!(silk > 0, "packed board must surface the overlap instead of hiding it");
 }
+
+#[test]
+fn pour_outline_is_inset_and_rounded() {
+    let src = "board 40 30 1.6 r3\npour GND top\npart R1 1k 0603\nnet GND R1.2\n";
+    let b = board::from_netlist(&model::parse_netlist(src).unwrap());
+    let p = b.pour.as_ref().expect("pour must be parsed");
+    assert_eq!(p.net, "GND");
+    assert!(p.top && !p.bottom);
+
+    let poly = crate::zone::outline(&b, p);
+    // 2 + 8 + 1 + 8 + 1 + 8 + 1 + 8 points
+    assert_eq!(poly.len(), 37);
+    for (x, y) in &poly {
+        assert!(*x >= 0.5 - 1e-9 && *x <= 39.5 + 1e-9, "outside inset: {x}");
+        assert!(*y >= 0.5 - 1e-9 && *y <= 29.5 + 1e-9, "outside inset: {y}");
+    }
+    // 39 x 29 minus four fillet corners of radius 2.5
+    let a = crate::zone::area(&poly);
+    let expect = 39.0 * 29.0 - 4.0 * (2.5 * 2.5) * (1.0 - std::f64::consts::PI / 4.0);
+    assert!((a - expect).abs() < 1.0, "area {a} vs {expect}");
+}
+
+#[test]
+fn pour_cuts_only_foreign_pads() {
+    let src = "board 40 30\npour GND top\npart R1 1k 0603\npart U1 MCU soic:8:p1.27:w6.0:l0.4\nnet GND R1.2 U1.4\nnet A R1.1 U1.1\n";
+    let b = board::from_netlist(&model::parse_netlist(src).unwrap());
+    let p = b.pour.as_ref().unwrap();
+    let holes = crate::zone::cutouts(&b, p);
+    // 10 pads total, 2 on GND
+    assert_eq!(holes.len(), 8);
+    assert!(holes.iter().all(|pad| pad.net != p.net_index));
+}
+
+#[test]
+fn gerber_carries_the_pour_as_region_plus_holes() {
+    let src = "board 40 30\npour GND top\npart R1 1k 0603\npart U1 MCU soic:8:p1.27:w6.0:l0.4\nnet GND R1.2 U1.4\nnet A R1.1 U1.1\n";
+    let b = board::from_netlist(&model::parse_netlist(src).unwrap());
+    let cu = crate::gerber::layer_file(&b, crate::gerber::Layer::FCu);
+    assert_eq!(cu.matches("G36*").count(), 1);
+    assert_eq!(cu.matches("G37*").count(), 1);
+    assert_eq!(cu.matches("%LPC*%").count(), 1);
+    // every negative flash is a clearance-grown cutout, then polarity returns
+    let after = cu.split("%LPC*%").nth(1).unwrap();
+    let neg = after.split("%LPD*%").next().unwrap();
+    assert_eq!(neg.split("D03*").count() - 1, 8);
+    // pads must be re-drawn after the negatives, or the cutouts eat them
+    let redrawn = after.split("%LPD*%").nth(1).unwrap();
+    assert_eq!(redrawn.split("D03*").count() - 1, 10, "all 10 pads re-emitted");
+}
+
+#[test]
+fn board_file_carries_a_zone_definition() {
+    let src = "board 40 30 1.6 r3\npour GND top\npart R1 1k 0603\nnet GND R1.2\n";
+    let b = board::from_netlist(&model::parse_netlist(src).unwrap());
+    let text = board::to_kicad_pcb(&b);
+    assert!(text.contains("(zone"));
+    assert!(text.contains("(net_name \"GND\")"));
+    let back = board::parse_board(&text).unwrap();
+    let p = back.pour.expect("zone must survive a round trip");
+    assert_eq!(p.net, "GND");
+    assert!((p.edge_clearance - 0.5).abs() < 1e-9);
+}
+
+#[test]
+fn pour_is_absent_when_not_requested() {
+    let b = board::from_netlist(&model::parse_netlist("board 40 30\npart R1 1k 0603\n").unwrap());
+    assert!(b.pour.is_none());
+    let cu = crate::gerber::layer_file(&b, crate::gerber::Layer::FCu);
+    assert!(!cu.contains("G36*"));
+}

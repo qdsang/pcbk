@@ -185,5 +185,34 @@ $BIN bom "$OUT/clean.kicad_pcb" -o "$OUT/clean-bom.csv" >/dev/null
 echo "  bom       $(( $(wc -l < "$OUT/clean-bom.csv") - 1 )) grouped lines"
 
 echo
+echo "=== Case G: ground pour ==="
+$BIN build examples/pour.nl -o "$OUT/pour.kicad_pcb" --drc | grep RESULT
+rm -rf "$OUT/pour_gbr"; mkdir -p "$OUT/pour_gbr"
+$BIN gerber "$OUT/pour.kicad_pcb" -o "$OUT/pour_gbr" >/dev/null
+python3 - "$OUT/pour_gbr/pour-F_Cu.gtl" <<'PY'
+import sys
+t = open(sys.argv[1]).read()
+regions = t.count("G36*")
+pairs = t.count("G37*")
+# only count flashes inside the negative block: pads re-drawn after it are dark
+neg = t.split("%LPC*%")[1].split("%LPD*%")[0] if "%LPC*%" in t else ""
+holes = neg.count("D03*")
+restored = "%LPC*%" in t and "%LPD*%" in t.split("%LPC*%")[1]
+ok = regions == 1 and pairs == 1 and 0 < holes < 24 and restored
+print(f"  copper   1 region, {holes} cutouts, polarity restored  {'ok' if ok else 'WRONG'}")
+sys.exit(0 if ok else 1)
+PY
+[ $? -eq 0 ] || fail=1
+kicad-cli pcb drc --format json -o "$OUT/pour_drc.json" "$OUT/pour.kicad_pcb" >/dev/null 2>&1
+python3 - "$OUT/pour_drc.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+n = len(d.get("violations", []))
+print(f"  kicad drc {n} violations")
+sys.exit(0 if n == 0 else 1)
+PY
+[ $? -eq 0 ] || fail=1
+
+echo
 if [ "$fail" -eq 0 ]; then echo "ALL CHECKS PASSED"; else echo "SOME CHECKS FAILED"; fi
 exit $fail

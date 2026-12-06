@@ -57,6 +57,8 @@ impl PlacedFp {
 
 #[derive(Debug, Clone)]
 pub struct PlacedBoard {
+    /// Ground pour, when the netlist asked for one.
+    pub pour: Option<crate::zone::Pour>,
     pub board: BoardSpec,
     /// index 0 is always the empty net
     pub nets: Vec<String>,
@@ -126,7 +128,18 @@ pub fn from_netlist(nl: &Netlist) -> PlacedBoard {
         });
     }
 
-    PlacedBoard { board: nl.board.clone(), nets, footprints }
+    let pour = nl.pour.as_ref().map(|req| {
+        let idx = nets.iter().position(|n| n == &req.net).unwrap_or(0);
+        crate::zone::Pour {
+            net: req.net.clone(),
+            net_index: idx,
+            top: req.top,
+            bottom: req.bottom,
+            ..Default::default()
+        }
+    });
+
+    PlacedBoard { board: nl.board.clone(), nets, footprints, pour }
 }
 
 // ---------------------------------------------------------------- writing
@@ -240,6 +253,28 @@ pub fn to_kicad_pcb_with(b: &PlacedBoard, mask_clearance: f64) -> String {
                 fmt_num(mid.0), fmt_num(mid.1),
                 fmt_num(end.0), fmt_num(end.1)
             )),
+        }
+    }
+
+    // ground pour: outline only. KiCad fills it on open (`B` key), and its fill
+    // result will not match our Gerber object-for-object — different valid
+    // tessellations. The electrical intent is identical: solid connection to
+    // the poured net, clearance around everything else.
+    if let Some(pour) = &b.pour {
+        let poly = crate::zone::outline(b, pour);
+        if poly.len() >= 3 {
+            let layer = if pour.top { "F.Cu" } else { "B.Cu" };
+            o.push_str(&format!(
+                "  (zone\n    (net {}) (net_name \"{}\")\n    (layer \"{}\")\n    (hatch edge 0.5)\n    (connect_pads (clearance {}))\n    (min_thickness 0.25)\n    (fill yes (thermal_gap 0.3) (thermal_bridge_width 0.3))\n    (polygon\n      (pts\n",
+                pour.net_index,
+                pour.net,
+                layer,
+                fmt_num(pour.clearance)
+            ));
+            for (x, y) in &poly {
+                o.push_str(&format!("        (xy {} {})\n", fmt_num(*x), fmt_num(*y)));
+            }
+            o.push_str("      )\n    )\n  )\n");
         }
     }
 
@@ -417,8 +452,11 @@ pub fn parse_board(src: &str) -> Result<PlacedBoard, String> {
         }
     }
 
+    let pour = parse_zone(&root, &nets);
+
     Ok(PlacedBoard {
         board: BoardSpec { width: w, height: h, thickness, corner_r },
+        pour,
         nets,
         footprints,
     })
@@ -463,4 +501,34 @@ fn circumcenter(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> Option<(f64, f64
         (a2 * (b.1 - c.1) + b2 * (c.1 - a.1) + c2 * (a.1 - b.1)) / d,
         (a2 * (c.0 - b.0) + b2 * (a.0 - c.0) + c2 * (b.0 - a.0)) / d,
     ))
+}
+
+/// Recover a poured zone from the board file, so a board read back from disk
+/// still exports its copper.
+fn parse_zone(root: &crate::sexpr::Sexp, nets: &[String]) -> Option<crate::zone::Pour> {
+    let z = root.children("zone").into_iter().next()?;
+    let layer = z.child("layer")?.arg_str(1)?.to_string();
+    let net_index = z.child("net").and_then(|n| n.arg_f64(1)).map(|f| f as usize).unwrap_or(0);
+    let clearance = z
+        .child("connect_pads")
+        .and_then(|c| c.child("clearance"))
+        .and_then(|c| c.arg_f64(1))
+        .unwrap_or(0.3);
+    // the polygon's distance to the board edge is the edge clearance
+    let mut edge = 0.5;
+    if let Some(pts) = z.child("polygon").and_then(|p| p.child("pts")) {
+        if let Some(first) = pts.children("xy").first() {
+            let x = first.arg_f64(1).unwrap_or(0.5);
+            let y = first.arg_f64(2).unwrap_or(0.5);
+            edge = x.min(y);
+        }
+    }
+    Some(crate::zone::Pour {
+        net: nets.get(net_index).cloned().unwrap_or_else(|| "GND".into()),
+        net_index,
+        top: layer.contains("F.Cu"),
+        bottom: layer.contains("B.Cu"),
+        clearance,
+        edge_clearance: edge,
+    })
 }

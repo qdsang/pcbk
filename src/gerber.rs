@@ -173,6 +173,15 @@ fn header(layer: Layer, has_macro: bool) -> String {
     s
 }
 
+/// Is a pour requested on this layer?
+fn pour_on(pcb: &PlacedBoard, layer: Layer) -> bool {
+    match (&pcb.pour, layer) {
+        (Some(p), Layer::FCu) => p.top,
+        (Some(p), Layer::BCu) => p.bottom,
+        _ => false,
+    }
+}
+
 /// Collect the pads that belong on a given layer, in a stable order.
 fn pads_for(b: &PlacedBoard, layer: Layer) -> Vec<&AbsPad> {
     let mut out: Vec<&AbsPad> = Vec::new();
@@ -224,6 +233,19 @@ pub fn render_with(pcb: &PlacedBoard, layer: Layer, opts: &Opts) -> String {
                 next_code += 1;
             }
         }
+        // a pour needs its clearance-grown cutouts defined up front
+        if pour_on(pcb, layer) {
+            if let Some(pour) = &pcb.pour {
+                for p in pads.iter().filter(|p| p.net != pour.net_index) {
+                    let a = pad_aperture(p, pour.clearance);
+                    let k = a.key();
+                    if !apertures.contains_key(&k) {
+                        apertures.insert(k, (next_code, a));
+                        next_code += 1;
+                    }
+                }
+            }
+        }
     }
     let has_macro = apertures
         .values()
@@ -234,6 +256,43 @@ pub fn render_with(pcb: &PlacedBoard, layer: Layer, opts: &Opts) -> String {
         s.push_str(&aperture_def(*code, a));
     }
     s.push_str("G04 APERTURE END LIST*\n");
+
+    // ground pour: one region for the copper, then negative apertures for the
+    // gaps. Negative polarity keeps the outline a single closed polygon, which
+    // every Gerber reader handles; the alternative (splitting the polygon into
+    // hole-free pieces) needs a full boolean library.
+    //
+    // Order matters: a negative flash erases everything under it, pads included.
+    // So the pour goes down first, the holes are cut, and the pads are drawn
+    // afterwards by the aperture loop below.
+    if pour_on(pcb, layer) {
+        if let Some(pour) = &pcb.pour {
+            let poly = crate::zone::outline(pcb, pour);
+            if poly.len() >= 3 {
+                s.push_str("%LPD*%\nG36*\n");
+                for (i, (x, y)) in poly.iter().enumerate() {
+                    s.push_str(&format!(
+                        "X{}Y{}{}*\n",
+                        gx(*x), gy(*y),
+                        if i == 0 { "D02" } else { "D01" }
+                    ));
+                }
+                s.push_str(&format!("X{}Y{}D01*\nG37*\n", gx(poly[0].0), gy(poly[0].1)));
+
+                let holes: Vec<_> = pads.iter().filter(|p| p.net != pour.net_index).collect();
+                if !holes.is_empty() {
+                    s.push_str("%LPC*%\n");
+                    for p in holes {
+                        let a = pad_aperture(p, pour.clearance);
+                        if let Some((code, _)) = apertures.get(&a.key()) {
+                            s.push_str(&format!("D{}*\nX{}Y{}D03*\n", code, gx(p.x), gy(p.y)));
+                        }
+                    }
+                    s.push_str("%LPD*%\n");
+                }
+            }
+        }
+    }
 
     // group flashes by aperture so the pen only switches when needed
     for (key, (code, _)) in &apertures {
