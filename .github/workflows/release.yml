@@ -1,0 +1,38 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  binary:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: build
+        run: cargo build --release --locked
+
+      # Nothing outside libc/libm is linked, so a plain strip is all the
+      # trimming this needs.
+      - name: package
+        run: |
+          strip target/release/pcbk
+          size=$(stat -c%s target/release/pcbk)
+          echo "pcbk is $size bytes"
+          tar czf "pcbk-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" -C target/release pcbk
+          sha256sum "pcbk-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" > SHA256SUMS
+
+      # The point of the artifact is that it runs on a machine with no KiCad.
+      - name: prove it runs headless
+        run: bash scripts/selfcheck.sh
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            pcbk-${{ github.ref_name }}-linux-x86_64.tar.gz
+            SHA256SUMS

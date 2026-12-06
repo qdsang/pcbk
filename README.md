@@ -38,10 +38,11 @@ pcbk 只做这三件事，把渲染、拖拽、布线器全部砍掉。**它不�
 
 ## 用法
 
-只需要 Rust（1.70+），没有系统依赖，单个二进制。
+只需要 Rust（1.70+），没有系统依赖，单个二进制。打了 tag 的版本会在 Releases 里提供 `pcbk-vX.Y.Z-linux-x86_64.tar.gz` 和 SHA256SUMS；自己编也一样，`cargo build --release` 三十秒。
 
 ```bash
 cargo build --release
+./target/release/pcbk -V          # pcbk 0.1.0
 
 # 构建 + 自检
 ./target/release/pcbk build examples/sample.nl -o out.kicad_pcb --drc

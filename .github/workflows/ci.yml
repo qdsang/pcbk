@@ -15,6 +15,9 @@ jobs:
         run: cargo build --release --locked
       - name: test
         run: cargo test --release --locked
+      # No KiCad on this runner, on purpose: the suite has to stand alone.
+      - name: self-check (no KiCad)
+        run: bash scripts/selfcheck.sh
       - name: binary size
         run: |
           ls -l target/release/pcbk

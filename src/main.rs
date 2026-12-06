@@ -47,7 +47,7 @@ fn write_out<P: AsRef<Path>, D: AsRef<[u8]>>(path: P, data: D) -> std::io::Resul
 
 fn usage() -> String {
     [
-        "pcbk 0.1 — headless PCB builder",
+        "pcbk {} — headless PCB builder",
         "",
         "USAGE:",
         "  pcbk build <netlist.nl> -o <out.kicad_pcb> [--drc] [--json]",
@@ -65,9 +65,10 @@ fn usage() -> String {
         "  pcbk import-ses <board> <route.ses> -o <out.kicad_pcb>",
         "  pcbk mcp                             # MCP server over stdio",
         "  pcbk mcp-schema                      # MCP tool definitions as JSON",
+        "  pcbk -V | --version                  # print version",
         "",
         "NETLIST:",
-        "  board 80 60 [thickness]",
+        "  board <w> <h> [thickness] [r<corner>]",
         "  part <ref> <value> <footprint> [@ <x> <y> [rot]]",
         "  net <name> <ref>.<pin> ...",
         "  pin <ref>.<pin> <name>              # schematic pin label",
@@ -80,6 +81,7 @@ fn usage() -> String {
         "           hdr:<rows>x<cols>",
     ]
     .join("\n")
+    .replace("{}", env!("CARGO_PKG_VERSION"))
 }
 
 fn arg_value(args: &[String], flag: &str) -> Option<String> {
@@ -109,6 +111,10 @@ fn main() -> ExitCode {
         "pos" => cmd_pos(&args),
         "dsn" => cmd_dsn(&args),
         "import-ses" => cmd_import_ses(&args),
+        "-V" | "--version" | "version" => {
+            println!("pcbk {}", env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
         "mcp-schema" => {
             println!("{}", mcp::tools_json());
             ExitCode::SUCCESS
