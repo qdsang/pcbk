@@ -25,7 +25,7 @@ description: 用声明式网表生成 KiCad 板文件、做几何 DRC、导出 G
 
 | 工具 | 作用 |
 |---|---|
-| `pcb_build` | 网表 → `.kicad_pcb`，顺带回 DRC 摘要 |
+| `pcb_build` | 网表 → `.kicad_pcb`，顺带回 DRC 摘要；传 `schematic_path` 同时出 `.kicad_sch` |
 | `pcb_drc` | 对已有板文件跑规则检查，返回结构化 violations |
 | `pcb_inspect` | 读出板结构：尺寸、器件、焊盘、网络 |
 | `pcb_export` | 导出 Gerber 七层 + 钻孔、BOM、坐标文件；其余格式明确报错 |
@@ -78,7 +78,8 @@ hdr:<行>x<列>
 3. 有 `CLEARANCE` → 器件挨太近，调显式坐标或缩小封装。
 4. `pcb_inspect` 核对器件数、网络数是否与预期一致。
 5. 需要人看布局时出 SVG：`pcbk svg out.kicad_pcb -o out.svg`。
-6. 要投板时 `pcb_export` 出 Gerber，默认阻焊每边扩 0.05mm，板厂要求 0.1 就用 `--mask-expand 0.1`。
+6. 需要给人看或签字，`pcb_build` 传 `schematic_path`（或命令行 `pcbk sch`）出原理图。别反向操作：原理图是产物，网表才是输入。
+7. 要投板时 `pcb_export` 出 Gerber，默认阻焊每边扩 0.05mm，板厂要求 0.1 就用 `--mask-expand 0.1`。
    贴片要 BOM 和坐标：`pcb_export` 传 `format: "bom"` / `"position"`，坐标文件与 KiCad 官方逐字节一致。
 7. 交付前必须说明：DRC 只覆盖几何与工艺，电气正确性仍需人工复核；未布线网络属预期。
 

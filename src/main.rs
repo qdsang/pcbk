@@ -14,6 +14,7 @@ mod manufacturing;
 mod mcp;
 mod model;
 mod outline;
+mod schematic;
 mod sexpr;
 mod silk_font;
 mod viz;
@@ -74,6 +75,7 @@ fn main() -> ExitCode {
         "svg" => cmd_svg(&args),
         "lib" => cmd_lib(&args),
         "gerber" => cmd_gerber(&args),
+        "sch" => cmd_sch(&args),
         "bom" => cmd_bom(&args),
         "pos" => cmd_pos(&args),
         "mcp-schema" => {
@@ -521,5 +523,43 @@ fn cmd_pos(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     }
     println!("pos: {} placements -> {}", csv.lines().count() - 1, out);
+    ExitCode::SUCCESS
+}
+
+fn cmd_sch(args: &[String]) -> ExitCode {
+    let Some(input) = args.get(1).filter(|a| !a.starts_with('-')) else {
+        eprintln!("sch: missing <netlist.nl>");
+        return ExitCode::from(2);
+    };
+    let Some(out) = arg_value(args, "-o") else {
+        eprintln!("sch: missing -o <out.kicad_sch>");
+        return ExitCode::from(2);
+    };
+    let src = match fs::read_to_string(input) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("sch: cannot read {}: {}", input, e);
+            return ExitCode::FAILURE;
+        }
+    };
+    let nl = match model::parse_netlist(&src) {
+        Ok(n) => n,
+        Err(e) => {
+            eprintln!("sch: netlist error: {}", e);
+            return ExitCode::FAILURE;
+        }
+    };
+    let text = schematic::to_kicad_sch(&nl);
+    if let Err(e) = fs::write(&out, &text) {
+        eprintln!("sch: cannot write {}: {}", out, e);
+        return ExitCode::FAILURE;
+    }
+    println!(
+        "sch: {} parts / {} nets -> {}  ({} bytes)",
+        nl.parts.len(),
+        nl.nets.len(),
+        out,
+        text.len()
+    );
     ExitCode::SUCCESS
 }

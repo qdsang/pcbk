@@ -431,3 +431,38 @@ fn pour_is_absent_when_not_requested() {
     let cu = crate::gerber::layer_file(&b, crate::gerber::Layer::FCu);
     assert!(!cu.contains("G36*"));
 }
+
+#[test]
+fn schematic_emits_one_label_per_connected_pin() {
+    let nl = model::parse_netlist("board 40 30\npart R1 1k 0603\npart C1 100n 0603\nnet A R1.1 C1.1\nnet GND R1.2 C1.2\n").unwrap();
+    let sch = crate::schematic::to_kicad_sch(&nl);
+    assert_eq!(sch.matches("(label ").count(), 4);
+    assert!(sch.contains("\"A\""));
+    assert!(sch.contains("\"GND\""));
+    // one shared symbol definition for the pin count, two instances using it
+    assert_eq!(sch.matches("(symbol \"pcbk:DIP2\"").count(), 1, "symbol defined once");
+    assert_eq!(sch.matches("(lib_id \"pcbk:DIP2\")").count(), 2, "two instances");
+}
+
+#[test]
+fn schematic_pin_endpoints_stay_on_the_connection_grid() {
+    let nl = model::parse_netlist("board 40 30\npart U1 MCU soic:8:p1.27:w6.0:l0.4\nnet A U1.1\n").unwrap();
+    let sch = crate::schematic::to_kicad_sch(&nl);
+    for line in sch.lines().filter(|l| l.trim_start().starts_with("(label ")) {
+        let at = line.split("(at ").nth(1).unwrap();
+        let mut it = at.split_whitespace();
+        let x: f64 = it.next().unwrap().parse().unwrap();
+        let y: f64 = it.next().unwrap().parse().unwrap();
+        // KiCad's default grid is 1.27 mm; off-grid pins fail to connect
+        assert!(((x / 1.27).round() * 1.27 - x).abs() < 1e-6, "x off grid: {x}");
+        assert!(((y / 1.27).round() * 1.27 - y).abs() < 1e-6, "y off grid: {y}");
+    }
+}
+
+#[test]
+fn schematic_is_deterministic() {
+    let src = "board 40 30\npart R1 1k 0603\npart U1 MCU soic:8:p1.27:w6.0:l0.4\nnet A R1.1 U1.1\n";
+    let a = crate::schematic::to_kicad_sch(&model::parse_netlist(src).unwrap());
+    let b = crate::schematic::to_kicad_sch(&model::parse_netlist(src).unwrap());
+    assert_eq!(a, b, "uuid generation must be deterministic");
+}

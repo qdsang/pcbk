@@ -18,7 +18,8 @@ pub fn tools() -> Value {
                         "type": "string",
                         "description": "Netlist text. Lines: `board <w> <h> [thickness]`, `part <ref> <value> <footprint> [@ x y [rot]]`, `net <name> <ref>.<pin> ...`. Footprints: 0402/0603/0805/1206, soic:<pins>:p<pitch>:w<span>:l<leadw>, qfp:<pins>:p<pitch>:w<leadw>:bx<bodyx>:by<bodyy>, hdr:<rows>x<cols>."
                     },
-                    "output_path": { "type": "string", "description": "Where to write the .kicad_pcb file." }
+                    "output_path": { "type": "string", "description": "Where to write the .kicad_pcb file." },
+                    "schematic_path": { "type": "string", "description": "Optional. Also write a .kicad_sch schematic for human review; KiCad opens it and its exported netlist matches this input." }
                 },
                 "required": ["netlist", "output_path"]
             }
@@ -160,6 +161,16 @@ fn call_tool(name: &str, args: &Value) -> Value {
             if let Err(e) = std::fs::write(&out, &text) {
                 return text_result(format!("cannot write {out}: {e}"), true);
             }
+            let mut sch_path: Option<String> = None;
+            if let Some(p) = args.get("schematic_path").and_then(|v| v.as_str()) {
+                if !p.is_empty() {
+                    let sch = crate::schematic::to_kicad_sch(&nl);
+                    if let Err(e) = std::fs::write(p, sch) {
+                        return text_result(format!("cannot write {p}: {e}"), true);
+                    }
+                    sch_path = Some(p.to_string());
+                }
+            }
             let report = drc::run(&placed, &drc::Rules::default());
             let body = json!({
                 "path": out,
@@ -169,6 +180,7 @@ fn call_tool(name: &str, args: &Value) -> Value {
                 "nets": placed.nets.len().saturating_sub(1),
                 "drc_errors": report.errors(),
                 "ok": report.ok(),
+                "schematic": sch_path,
             });
             text_result(serde_json::to_string_pretty(&body).unwrap(), false)
         }

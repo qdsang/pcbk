@@ -189,6 +189,40 @@ Ref,Val,Package,PosX,PosY,Rot,Side
 
 选 CSV 不是偷懒：板厂收 Gerber 就一定收 CSV；换成 xlsx 或自定义 XML，导入环节就从五分钟变成一张工单，而且 Agent 没法 diff 一个电子表格。
 
+## 原理图
+
+`pcbk sch` 从同样的网表生成 `.kicad_sch`，用来看、来签名、来争执——不是用来当输入。输入始终是网表，原理图是它的可视化产物，方向是单向的：网表 → 原理图，绝不是原理图 → 网表。
+
+```bash
+./target/release/pcbk sch examples/pour.nl -o pour.kicad_sch
+kicad-cli sch export svg --output ./svg pour.kicad_sch     # 或者直接双击打开
+```
+
+```
+sch: 7 parts / 5 nets -> pour.kicad_sch  (13395 bytes)
+```
+
+连接方式用**网络标签（label）**，不画走线。这不是偷懒：原理图里连线本身就是一个布线问题，而 label 是工程师画密集图时的标准做法——同名即同网。
+
+**验证方法**：让 KiCad 自己读回去，`kicad-cli sch export netlist` 导出的网络必须与输入网表一个不差。
+
+```
+netlist   5 nets / 19 pins match KiCad's exported netlist
+```
+
+`scripts/compare_netlists.py` 只比 ≥2 引脚的网，并剥掉 KiCad 自动加的 `/` 根前缀。为确认它不会永远通过，做过一次负面测试：把一个 label 改成 `SWDIO_X`，脚本正确报 `MISMATCH 1 net(s) differ  SWDIO: missing=['J1.3','U1.2']`。
+
+**ERC 现状**：只剩 `pin_not_connected` 5 条，这是真实的设计事实——样板里 U1 的 5/6/7 脚和 J1 的 5/6 脚确实悬空。另有 7 条 `lib_symbol_issues`，原因是通用符号定义是内嵌在文件里的、没进全局符号表；这跟封装库那边的处理一样，正解是导出 `.kicad_sym` + `sym-lib-table`，还没做。
+
+踩过的坑：
+
+- 引脚端点必须落在 **1.27mm 网格**上。第一版布局的 x=45 不是倍数，ERC 报 off-grid；更糟的是某些编辑器对这种引脚静默不连接——不报错，但网表里少了。
+- KiCad 8.0.9 不认识 `(embedded_fonts no)`，会 `Failed to load schematic file`。
+- 引脚间距 2.54mm 打出来 label 挤成一团，改成 5.08；左侧引脚的 label 得右对齐、右侧左对齐，否则文字压住引脚号。
+- 符号里的 y 轴向上，图纸 y 轴向下，引脚绝对坐标是 `Y - pin_y`。这一条弄反了，整个符号上下镜像，而 ERC 一条都不报。
+
+![schematic](docs/schematic_preview.png)
+
 ## 架构
 
 ```

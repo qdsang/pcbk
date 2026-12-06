@@ -214,5 +214,26 @@ PY
 [ $? -eq 0 ] || fail=1
 
 echo
+echo "=== Case H: schematic round-trip ==="
+$BIN sch examples/pour.nl -o "$OUT/pour.kicad_sch" | sed 's/^/  /'
+kicad-cli sch export netlist --output "$OUT/pour.net" "$OUT/pour.kicad_sch" >/dev/null 2>&1
+python3 scripts/compare_netlists.py examples/pour.nl "$OUT/pour.net" || fail=1
+kicad-cli sch erc --format json -o "$OUT/pour_erc.json" "$OUT/pour.kicad_sch" >/dev/null 2>&1
+python3 - "$OUT/pour_erc.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+from collections import Counter
+c = Counter(v["type"] for s in d["sheets"] for v in s["violations"])
+# lib_symbol_issues: our symbol library is not registered globally (same class
+# of environment noise as lib_footprint_issues on the board side).
+# pin_not_connected: real design facts — those pins have no net.
+noise = c.get("lib_symbol_issues", 0)
+real = {k: v for k, v in c.items() if k != "lib_symbol_issues"}
+print(f"  erc       {sum(real.values())} findings {real} (+{noise} library-registration warnings)")
+sys.exit(1 if any(k != "pin_not_connected" for k in real) else 0)
+PY
+[ $? -eq 0 ] || fail=1
+
+echo
 if [ "$fail" -eq 0 ]; then echo "ALL CHECKS PASSED"; else echo "SOME CHECKS FAILED"; fi
 exit $fail
