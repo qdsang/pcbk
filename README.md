@@ -40,6 +40,10 @@ pcbk 只做这三件事，把渲染、拖拽、布线器全部砍掉。**它不�
 
 只需要 Rust（1.70+），没有系统依赖，单个二进制。打了 tag 的版本会在 Releases 里提供 `pcbk-vX.Y.Z-linux-x86_64.tar.gz` 和 SHA256SUMS；自己编也一样，`cargo build --release` 三十秒。
 
+![8 器件样板](docs/sample_board.png)
+
+*40×30mm 的样板，8 个器件，2.5ms 出板——`examples/sample.nl` 原样。*
+
 ```bash
 cargo build --release
 ./target/release/pcbk -V          # pcbk 0.1.0
@@ -87,6 +91,12 @@ company pcbk
 date 2026-12-06
 pin U1.1 PA0                        # 引脚名
 ```
+
+板框可以带圆角，写 `board 40 30 1.6 r3`：
+
+![圆角板框](docs/round_board_preview.png)
+
+*`r3` 的四个角是真的圆弧（`gr_arc`），不是切角近似——官方 Gerber 的 `G75` 圆弧段逐条一致。*
 
 ### 封装语法
 
@@ -143,6 +153,10 @@ pad_wid = (lead_w + SIDE * 2.0).min(pitch - 0.2)
 
 ## 制造文件导出
 
+![Gerber 叠加预览](docs/gerber_preview.png)
+
+*七层 Gerber 叠加渲染：焊盘、阻焊开窗、丝印、板框。*
+
 ```bash
 ./target/release/pcbk gerber out.kicad_pcb -o gerbers/
 ```
@@ -174,6 +188,10 @@ pad_wid = (lead_w + SIDE * 2.0).min(pitch - 0.2)
 
 ### 丝印文字
 
+![丝印层](docs/silk_preview.png)
+
+*丝印层，位号用 36 字符单线笔画字体，不压焊盘。*
+
 位号用内置单线笔画字体（`src/silk_font.rs`）渲染，字高 1.0mm、笔画 0.15mm，位于焊盘 bbox 上方 1.45mm。
 
 不做 TrueType 轮廓填充的原因：填充字形在 Gerber 里需要 `G36/G37` 区域，而带内孔的字（A、O、R）还得再切一层 `LPC` 负片，一条路径出错就是整层报废。丝印只需要"看得见"，笔画字体是 36 个字符的常量表，零依赖、确定性强、逐笔可查。
@@ -185,6 +203,10 @@ pad_wid = (lead_w + SIDE * 2.0).min(pitch - 0.2)
 **限制**：丝印不避让器件本体（只保证不压焊盘），位号密集时会与元件轮廓重叠。
 
 ## 铺铜
+
+![铺铜](docs/node_copper.png)
+
+*32 器件板顶层铜。深绿是挖空区域，闭合环是隔离焊盘，四段缺口是 GND 热焊盘。*
 
 ```
 board 40 30 1.6 r3
@@ -272,6 +294,10 @@ Ref,Val,Package,PosX,PosY,Rot,Side
 选 CSV 不是偷懒：板厂收 Gerber 就一定收 CSV；换成 xlsx 或自定义 XML，导入环节就从五分钟变成一张工单，而且 Agent 没法 diff 一个电子表格。
 
 ## 原理图
+
+![原理图](docs/node_sch.png)
+
+*32 器件案例的第一页：U1 只画网表用到的 19 个脚，其余靠 label。*
 
 `pcbk sch` 从同样的网表生成 `.kicad_sch`。方向是单向的：**网表 → 原理图**，不是反过来。输入始终是网表，原理图是它的可视化产物。
 
@@ -392,6 +418,10 @@ erc       4 findings: {'pin_not_connected': 4}
 - `kicad-cli sch export svg` 出的中文标题在无中文字体的环境里会显示成方块，这是渲染环境的字体缺失，不是文件的问题，KiCad GUI 打开正常。
 
 ## 端到端案例：32 器物节点板
+
+![布线后的板](docs/node_board.png)
+
+*`examples/node_routed.kicad_pcb`：金顶层、蓝底层、白圈过孔，KiCad DRC 0 违规 0 未连。*
 
 `examples/node.nl` 是一块能拿去投板的完整设计：STM32G071（QFP-48）+ LDO + 8 个去耦 + 4 路 LED + 4 路按键 + USB + 晶振 + 排针，100×75 mm。
 
