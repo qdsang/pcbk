@@ -12,6 +12,7 @@ mod gerber;
 mod lib_export;
 mod mcp;
 mod model;
+mod outline;
 mod sexpr;
 mod silk_font;
 mod viz;
@@ -74,6 +75,11 @@ fn main() -> ExitCode {
         "mcp-schema" => {
             println!("{}", mcp::tools_json());
             ExitCode::SUCCESS
+        }
+        "mcp" => {
+            // stdio JSON-RPC server; stdout is the transport, so nothing else
+            // may print to it
+            ExitCode::from(mcp::serve() as u8)
         }
         "-h" | "--help" | "help" => {
             println!("{}", usage());

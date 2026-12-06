@@ -240,3 +240,60 @@ fn silkscreen_contains_reference_designators() {
     let strokes = silk.matches("D01*").count();
     assert!(strokes > 8 + 8, "expected glyph strokes, got {strokes}");
 }
+
+#[test]
+fn rounded_outline_replaces_corners_with_arcs() {
+    let segs = crate::outline::segments(40.0, 30.0, 3.0);
+    assert_eq!(segs.len(), 8);
+    assert_eq!(segs.iter().filter(|s| matches!(s, crate::outline::Seg::Arc { .. })).count(), 4);
+    // every arc is a 90 degree fillet: chord = r * sqrt(2)
+    for s in &segs {
+        if let crate::outline::Seg::Arc { start, end, center, mid } = s {
+            let chord = ((start.0 - end.0).powi(2) + (start.1 - end.1).powi(2)).sqrt();
+            assert!((chord - 3.0 * 2f64.sqrt()).abs() < 1e-9);
+            let rm = ((mid.0 - center.0).powi(2) + (mid.1 - center.1).powi(2)).sqrt();
+            assert!((rm - 3.0).abs() < 1e-9, "mid must sit on the arc");
+        }
+    }
+}
+
+#[test]
+fn corner_radius_is_clamped_to_half_the_short_side() {
+    assert_eq!(crate::outline::effective_radius(40.0, 30.0, 100.0), 15.0);
+    assert_eq!(crate::outline::effective_radius(40.0, 30.0, 0.0), 0.0);
+    assert_eq!(crate::outline::effective_radius(40.0, 30.0, -5.0), 0.0);
+}
+
+#[test]
+fn corner_radius_survives_a_round_trip() {
+    let src = "board 40 30 1.6 r3\npart R1 1k 0603\n";
+    let placed = board::from_netlist(&model::parse_netlist(src).unwrap());
+    assert_eq!(placed.board.corner_r, 3.0);
+    let text = board::to_kicad_pcb(&placed);
+    assert_eq!(text.matches("gr_arc").count(), 4);
+    let back = board::parse_board(&text).unwrap();
+    assert_eq!(back.board.corner_r, 3.0, "radius must be recoverable from the file");
+    assert_eq!((back.board.width, back.board.height), (40.0, 30.0));
+}
+
+#[test]
+fn reference_moves_when_its_default_slot_is_taken() {
+    let src = "board 40 30\npart R1 1k 0603 @ 20 12 0\npart R2 1k 0603 @ 20 10 0\n";
+    let placed = board::from_netlist(&model::parse_netlist(src).unwrap());
+    let r1 = placed.footprints.iter().find(|f| f.reference == "R1").unwrap();
+    let (_, ty) = crate::gerber::reference_anchor(r1, &placed.footprints, 1.0, &placed.board);
+    // R2 sits right above R1, so the "above" slot is blocked: the label must
+    // end up somewhere other than the default y0 - 1.45
+    let (_, y0, _, _) = r1.pad_bbox();
+    assert!((ty - (y0 - 1.45)).abs() > 0.1, "label stayed in the blocked slot");
+}
+
+#[test]
+fn reference_stays_above_on_an_empty_board() {
+    let src = "board 40 30\npart R1 1k 0603 @ 20 15 0\n";
+    let placed = board::from_netlist(&model::parse_netlist(src).unwrap());
+    let r1 = &placed.footprints[0];
+    let (_, ty) = crate::gerber::reference_anchor(r1, &placed.footprints, 1.0, &placed.board);
+    let (_, y0, _, _) = r1.pad_bbox();
+    assert!((ty - (y0 - 1.45)).abs() < 1e-9);
+}

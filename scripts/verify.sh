@@ -124,3 +124,51 @@ PY
 else
   echo "SKIP: gerbonara not installed"
 fi
+
+echo
+echo "=== Case D: rounded board outline (arcs, not chamfers) ==="
+printf 'board 40 30 1.6 r3\npart R1 1k 0603\npart U1 MCU soic:8:p1.27:w6.0:l0.4\nnet A R1.1 U1.1\n' > "$OUT/round.nl"
+$BIN build "$OUT/round.nl" -o "$OUT/round.kicad_pcb" | grep built
+rm -rf "$OUT/round_ours" "$OUT/round_ref"; mkdir -p "$OUT/round_ours" "$OUT/round_ref"
+cp "$OUT/round.kicad_pcb" "$OUT/round_ref/round.kicad_pcb"
+$BIN gerber "$OUT/round.kicad_pcb" -o "$OUT/round_ours" >/dev/null
+kicad-cli pcb export gerbers --output "$OUT/round_ref/" "$OUT/round_ref/round.kicad_pcb" >/dev/null 2>&1
+python3 - "$OUT" <<'PY'
+import sys, warnings
+warnings.filterwarnings("ignore")
+from gerbonara import GerberFile
+root = sys.argv[1]
+def shapes(p):
+    out = []
+    for o in GerberFile.open(p).objects:
+        if type(o).__name__ == "Arc":
+            out.append(("arc", round(o.x1,4), round(o.y1,4), round(o.x2,4), round(o.y2,4),
+                        round(getattr(o,'cx',0),3), round(getattr(o,'cy',0),3)))
+        elif hasattr(o, "x1"):
+            out.append(("line", round(o.x1,4), round(o.y1,4), round(o.x2,4), round(o.y2,4)))
+    return sorted(out, key=str)
+a = shapes(f"{root}/round_ours/round-Edge_Cuts.gm1")
+b = shapes(f"{root}/round_ref/round-Edge_Cuts.gm1")
+arcs = sum(1 for s in a if s[0] == "arc")
+print(f"  edge     {len(a)} vs {len(b)} shapes, {arcs} arcs  {'match' if a==b else 'DIFF'}")
+sys.exit(0 if a == b and arcs == 4 else 1)
+PY
+[ $? -eq 0 ] || fail=1
+
+echo
+echo "=== Case E: MCP stdio server ==="
+MCP_OUT=$(printf '%s\n%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' | $BIN mcp)
+echo "$MCP_OUT" | python3 -c "
+import json,sys
+lines=[json.loads(l) for l in sys.stdin if l.strip()]
+init=lines[0]['result']['serverInfo']['name']
+tools=[t['name'] for t in lines[1]['result']['tools']]
+print(f'  server {init}, tools {len(tools)}: {\",\".join(tools)}')
+sys.exit(0 if init=='pcbk' and len(tools)==4 else 1)
+" || fail=1
+
+echo
+if [ "$fail" -eq 0 ]; then echo "ALL CHECKS PASSED"; else echo "SOME CHECKS FAILED"; fi
+exit $fail

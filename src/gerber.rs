@@ -8,7 +8,7 @@
 //!
 //! Determinism: no timestamps are emitted that change between runs.
 
-use crate::board::{AbsPad, PlacedBoard};
+use crate::board::{AbsPad, PlacedBoard, PlacedFp};
 use crate::footprint::PadShape;
 use std::collections::BTreeMap;
 
@@ -261,10 +261,7 @@ pub fn render_with(pcb: &PlacedBoard, layer: Layer, opts: &Opts) -> String {
         // 1 mm cap height, 0.15 mm stroke (matches the aperture above)
         const CAP: f64 = 1.0;
         for fp in &pcb.footprints {
-            let (x0, y0, x1, _) = fp.pad_bbox();
-            let tw = crate::silk_font::width(&fp.reference, CAP);
-            let tx = (x0 + x1) / 2.0 - tw / 2.0;
-            let ty = y0 - 1.45;
+            let (tx, ty) = reference_anchor(fp, &pcb.footprints, CAP, &pcb.board);
             for (a, b) in crate::silk_font::strokes(&fp.reference, tx, ty, CAP) {
                 s.push_str(&format!(
                     "X{}Y{}D02*\nX{}Y{}D01*\n",
@@ -277,12 +274,30 @@ pub fn render_with(pcb: &PlacedBoard, layer: Layer, opts: &Opts) -> String {
     // board outline
     if layer == Layer::Edge {
         let (w, h) = (pcb.board.width, pcb.board.height);
-        let pts = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h), (0.0, 0.0)];
-        for i in 0..4 {
-            s.push_str(&format!(
-                "X{}Y{}D02*\nX{}Y{}D01*\n",
-                gx(pts[i].0), gy(pts[i].1), gx(pts[i + 1].0), gy(pts[i + 1].1)
-            ));
+        let segs = crate::outline::segments(w, h, pcb.board.corner_r);
+        let has_arc = segs.iter().any(|s| matches!(s, crate::outline::Seg::Arc { .. }));
+        if has_arc {
+            // multi-quadrant mode, then clockwise arcs: the outline walks
+            // clockwise on screen, and the y flip does not change that, so the
+            // Gerber direction stays G02.
+            s.push_str("G75*\n");
+        }
+        for seg in segs {
+            match seg {
+                crate::outline::Seg::Line { a, b } => s.push_str(&format!(
+                    "X{}Y{}D02*\nX{}Y{}D01*\n",
+                    gx(a.0), gy(a.1), gx(b.0), gy(b.1)
+                )),
+                crate::outline::Seg::Arc { start, end, center, .. } => {
+                    // I/J are the signed offset from the arc start to its center.
+                    let i = center.0 - start.0;
+                    let j = -(center.1 - start.1);
+                    s.push_str(&format!(
+                        "X{}Y{}D02*\nG02*\nX{}Y{}I{}J{}D01*\n",
+                        gx(start.0), gy(start.1), gx(end.0), gy(end.1), gx(i), gx(j)
+                    ));
+                }
+            }
         }
     }
 
@@ -343,4 +358,47 @@ pub fn drill(pcb: &PlacedBoard) -> String {
     }
     s.push_str("M30\n");
     s
+}
+/// Where to put a reference designator so it does not sit on top of another part.
+///
+/// Candidates are tried in preference order — above, below, left, right — and
+/// the first one that hits neither another part's pad box nor the board edge
+/// wins. Falling back to "above" keeps the output deterministic when a crowded
+/// board has no clean spot: overlapping silk is a cosmetic defect, a missing
+/// designator is an assembly defect.
+pub(crate) fn reference_anchor(
+    fp: &PlacedFp,
+    all: &[PlacedFp],
+    cap: f64,
+    board: &crate::model::BoardSpec,
+) -> (f64, f64) {
+    let tw = crate::silk_font::width(&fp.reference, cap);
+    let (x0, y0, x1, y1) = fp.pad_bbox();
+    let cx = (x0 + x1) / 2.0;
+    let cy = (y0 + y1) / 2.0;
+    let candidates = [
+        (cx - tw / 2.0, y0 - cap - 0.45),
+        (cx - tw / 2.0, y1 + 0.45),
+        (x0 - 0.4 - tw, cy - cap / 2.0),
+        (x1 + 0.4, cy - cap / 2.0),
+    ];
+
+    let hits = |r: (f64, f64, f64, f64)| -> bool {
+        // outside the board
+        if r.0 < 0.0 || r.1 < 0.0 || r.2 > board.width || r.3 > board.height {
+            return true;
+        }
+        all.iter().any(|o| {
+            let (ox0, oy0, ox1, oy1) = o.pad_bbox();
+            // 0.15 mm margin = half the silk stroke
+            !(r.2 < ox0 - 0.15 || r.0 > ox1 + 0.15 || r.3 < oy0 - 0.15 || r.1 > oy1 + 0.15)
+        })
+    };
+
+    for (tx, ty) in candidates {
+        if !hits((tx, ty, tx + tw, ty + cap)) {
+            return (tx, ty);
+        }
+    }
+    candidates[0]
 }

@@ -20,11 +20,11 @@ pcbk 只做这三件事，把渲染、拖拽、布线器全部砍掉。**它不�
 
 | 指标 | 数值 |
 |---|---|
-| 二进制体积 | 587 KB（无外部动态库） |
+| 二进制体积 | 674 KB（无外部动态库） |
 | MCP 工具 schema | 2597 字节 / 约 721 token，4 个工具 |
 | 样板板构建 | 8 器件 / 26 焊盘 / 8 网络，8068 字节，1.33 ms |
 | 确定性 | 同输入两次构建 sha256 完全一致（`4d1bceb1035969b0…`） |
-| 单元测试 | 23 项全部通过 |
+| 单元测试 | 28 项全部通过 |
 | 第三方解析 | kiutils 独立读取成功，网络连接 8/8 与网表一致 |
 | 官方验证 | KiCad 8.0.9 `kicad-cli pcb drc`：**0 违规**（含库注册后、含丝印压铜检查），只剩 16 条未布线 |
 | 数值对账 | 0.1mm 间距用例：pcbk `0.100` / KiCad `0.1000`，对象与数值完全一致 |
@@ -49,7 +49,10 @@ cargo build --release
 # 制造文件（Gerber + Excellon）
 ./target/release/pcbk gerber out.kicad_pcb -o gerbers/
 
-# MCP 工具定义（直接喂给客户端）
+# 作为 MCP server 运行（stdio JSON-RPC）
+./target/release/pcbk mcp
+
+# 只打印工具定义
 ./target/release/pcbk mcp-schema
 ```
 
@@ -159,7 +162,8 @@ src/drc.rs       L2  几何/工艺规则引擎
 src/viz.rs       L2  SVG 目检渲染
 src/gerber.rs    L3  Gerber (RS-274X) + Excellon 钻孔
 src/lib_export.rs L3 .kicad_mod + fp-lib-table 导出
-src/mcp.rs       L4  MCP 工具面
+src/mcp.rs       L4  MCP 工具面 + stdio server
+src/outline.rs   L3  板框几何（直线 + 圆角弧），板文件与 Gerber 共用
 ```
 
 ## DRC 规则

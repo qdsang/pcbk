@@ -105,8 +105,12 @@ pub fn parse_netlist(src: &str) -> Result<Netlist, String> {
                 }
                 board.width = toks[1].parse().map_err(|_| err("bad board width"))?;
                 board.height = toks[2].parse().map_err(|_| err("bad board height"))?;
-                if let Some(t) = toks.get(3) {
-                    board.thickness = t.parse().map_err(|_| err("bad thickness"))?;
+                for t in &toks[3..] {
+                    if let Some(rad) = t.strip_prefix('r') {
+                        board.corner_r = rad.parse().map_err(|_| err("bad corner radius"))?;
+                    } else {
+                        board.thickness = t.parse().map_err(|_| err("bad thickness"))?;
+                    }
                 }
             }
             "part" => {

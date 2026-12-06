@@ -1,11 +1,11 @@
 ---
 name: pcbk
-description: 用声明式网表生成 KiCad 板文件并做几何 DRC。当用户要求"不装 EDA 出板"、"用脚本生成 PCB"、"检查板子能不能投产"、或需要把电路描述批量转成 .kicad_pcb 时使用。不用于布线、不用于生成 Gerber、不判断电气正确性。
+description: 用声明式网表生成 KiCad 板文件、做几何 DRC、导出 Gerber/钻孔，并提供 MCP stdio 服务。当用户要求"不装 EDA 出板"、"用脚本生成 PCB"、"检查板子能不能投产"、"把网表变成能投板的制造文件"时使用。不用于布线、不判断电气正确性。
 ---
 
 # pcbk
 
-把网表编译成 `.kicad_pcb`，并给出可判定的 DRC 结论。无 GUI、无 license、单文件二进制 517KB。
+把网表编译成 `.kicad_pcb`，给出可判定的 DRC 结论，并导出制造文件。无 GUI、无 license、单文件二进制 674KB。
 
 ## 什么时候用
 
@@ -17,7 +17,7 @@ description: 用声明式网表生成 KiCad 板文件并做几何 DRC。当用�
 ## 什么时候不要用
 
 - 需要自动布线 —— pcbk 不布线，只做布局和检查
-- 需要 Gerber/钻孔/坐标文件 —— 未实现，调用会返回 `NOT_IMPLEMENTED`
+- 需要坐标文件（贴片机 position）或 BOM —— 未实现，`pcb_export` 会明确报错而不是给假文件
 - 需要判断电路能不能工作 —— 只做几何与工艺，不碰电气正确性
 - 需要精确复刻某颗料的官方封装 —— 当前封装由公式合成，未经实测校准
 
@@ -28,12 +28,12 @@ description: 用声明式网表生成 KiCad 板文件并做几何 DRC。当用�
 | `pcb_build` | 网表 → `.kicad_pcb`，顺带回 DRC 摘要 |
 | `pcb_drc` | 对已有板文件跑规则检查，返回结构化 violations |
 | `pcb_inspect` | 读出板结构：尺寸、器件、焊盘、网络 |
-| `pcb_export` | 仅 `kicad_pcb` 可用；其余返回未实现 |
+| `pcb_export` | 导出 Gerber 七层 + Excellon 钻孔；`bom`/`position` 明确返回未实现 |
 
 ## 网表语法
 
 ```
-board <宽> <高> [厚度]
+board <宽> <高> [厚度] [r<圆角半径>]
 part <位号> <值> <封装> [@ <x> <y> [旋转角度]]
 net <网络名> <位号>.<脚号> ...
 ```
@@ -44,6 +44,7 @@ net <网络名> <位号>.<脚号> ...
 - 一个焊盘只能属于一个网络，冲突会直接报错并给出行号。
 - 脚号必须落在封装的实际焊盘数范围内。
 - `#` 开头是注释。
+- 圆角写成 `board 40 30 1.6 r3`，半径超过短边一半会被钳到一半（不能超过半个短边）。
 
 示例：
 
@@ -74,7 +75,17 @@ hdr:<行>x<列>
 3. 有 `CLEARANCE` → 器件挨太近，调显式坐标或缩小封装。
 4. `pcb_inspect` 核对器件数、网络数是否与预期一致。
 5. 需要人看布局时出 SVG：`pcbk svg out.kicad_pcb -o out.svg`。
-6. 交付前必须说明：DRC 只覆盖几何与工艺，电气正确性仍需人工复核。
+6. 要投板时 `pcb_export` 出 Gerber，默认阻焊每边扩 0.05mm，板厂要求 0.1 就用 `--mask-expand 0.1`。
+7. 交付前必须说明：DRC 只覆盖几何与工艺，电气正确性仍需人工复核；未布线网络属预期。
+
+## 作为 MCP server 运行
+
+```
+pcbk mcp        # JSON-RPC 2.0 over stdio，一行一个 JSON
+```
+
+支持 `initialize`、`tools/list`、`tools/call`、`ping`。客户端配置里直接写这条命令即可。
+`pcbk mcp-schema` 只打印 schema，用于检查工具面大小。
 
 ## 输出契约
 

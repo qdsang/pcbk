@@ -228,14 +228,19 @@ pub fn to_kicad_pcb_with(b: &PlacedBoard, mask_clearance: f64) -> String {
     }
 
     // board outline
-    let (w, h) = (b.board.width, b.board.height);
-    let pts = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h), (0.0, 0.0)];
-    for i in 0..4 {
-        o.push_str(&format!(
-            "  (gr_line (start {} {}) (end {} {}) (stroke (width 0.1) (type solid)) (layer \"Edge.Cuts\"))\n",
-            fmt_num(pts[i].0), fmt_num(pts[i].1),
-            fmt_num(pts[i + 1].0), fmt_num(pts[i + 1].1)
-        ));
+    for seg in crate::outline::segments(b.board.width, b.board.height, b.board.corner_r) {
+        match seg {
+            crate::outline::Seg::Line { a, b: e } => o.push_str(&format!(
+                "  (gr_line (start {} {}) (end {} {}) (stroke (width 0.1) (type solid)) (layer \"Edge.Cuts\"))\n",
+                fmt_num(a.0), fmt_num(a.1), fmt_num(e.0), fmt_num(e.1)
+            )),
+            crate::outline::Seg::Arc { start, mid, end, .. } => o.push_str(&format!(
+                "  (gr_arc (start {} {}) (mid {} {}) (end {} {}) (stroke (width 0.1) (type solid)) (layer \"Edge.Cuts\"))\n",
+                fmt_num(start.0), fmt_num(start.1),
+                fmt_num(mid.0), fmt_num(mid.1),
+                fmt_num(end.0), fmt_num(end.1)
+            )),
+        }
     }
 
     o.push_str(")\n");
@@ -374,10 +379,13 @@ pub fn parse_board(src: &str) -> Result<PlacedBoard, String> {
     // board extents from Edge.Cuts
     let mut w: f64 = 0.0;
     let mut h: f64 = 0.0;
-    for l in root.children("gr_line") {
-        if l.child("layer").and_then(|x| x.arg_str(1)) != Some("Edge.Cuts") {
-            continue;
-        }
+    let edge_shapes: Vec<_> = root
+        .children("gr_line")
+        .into_iter()
+        .chain(root.children("gr_arc"))
+        .filter(|l| l.child("layer").and_then(|x| x.arg_str(1)) == Some("Edge.Cuts"))
+        .collect();
+    for l in edge_shapes {
         for key in ["start", "end"] {
             if let Some(pt) = l.child(key) {
                 w = w.max(pt.arg_f64(1).unwrap_or(0.0));
@@ -386,8 +394,31 @@ pub fn parse_board(src: &str) -> Result<PlacedBoard, String> {
         }
     }
 
+    // Recover the fillet radius from the first Edge.Cuts arc, so a rounded
+    // board read back from disk still exports rounded corners.
+    let mut corner_r = 0.0;
+    for a in root.children("gr_arc") {
+        if a.child("layer").and_then(|x| x.arg_str(1)) != Some("Edge.Cuts") {
+            continue;
+        }
+        let pt = |k: &str| {
+            a.child(k)
+                .map(|n| (n.arg_f64(1).unwrap_or(0.0), n.arg_f64(2).unwrap_or(0.0)))
+        };
+        if let (Some(s0), Some(m), Some(e)) = (pt("start"), pt("mid"), pt("end")) {
+            if let Some((cx, cy)) = circumcenter(s0, m, e) {
+                // quantise to 0.1 µm: the file stores 4-6 decimals, and an
+                // unquantised circumcenter radius turns 3.0 into 3.0000009,
+                // which the Gerber 4.6 grid then rounds to a visible 1 µm error
+                let raw = ((s0.0 - cx).powi(2) + (s0.1 - cy).powi(2)).sqrt();
+                corner_r = (raw * 1e4).round() / 1e4;
+                break;
+            }
+        }
+    }
+
     Ok(PlacedBoard {
-        board: BoardSpec { width: w, height: h, thickness, corner_r: 0.0 },
+        board: BoardSpec { width: w, height: h, thickness, corner_r },
         nets,
         footprints,
     })
@@ -417,3 +448,19 @@ pub fn roundtrip_ok(b: &PlacedBoard) -> Result<(), String> {
 /// Unused import guard: keep FootprintSpec referenced for future custom spec IO.
 #[allow(dead_code)]
 fn _keep(_: &FootprintSpec, _: &Pad) {}
+/// Center of the circle through three points; `None` when they are collinear.
+fn circumcenter(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> Option<(f64, f64)> {
+    let d = 2.0 * (a.0 * (b.1 - c.1) + b.0 * (c.1 - a.1) + c.0 * (a.1 - b.1));
+    if d.abs() < 1e-12 {
+        return None;
+    }
+    let (a2, b2, c2) = (
+        a.0 * a.0 + a.1 * a.1,
+        b.0 * b.0 + b.1 * b.1,
+        c.0 * c.0 + c.1 * c.1,
+    );
+    Some((
+        (a2 * (b.1 - c.1) + b2 * (c.1 - a.1) + c2 * (a.1 - b.1)) / d,
+        (a2 * (c.0 - b.0) + b2 * (a.0 - c.0) + c2 * (b.0 - a.0)) / d,
+    ))
+}
