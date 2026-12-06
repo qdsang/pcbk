@@ -52,6 +52,10 @@ cargo build --release
 # 作为 MCP server 运行（stdio JSON-RPC）
 ./target/release/pcbk mcp
 
+# 原理图（人看，KiCad 打开）+ 符号库
+./target/release/pcbk sch  examples/demo.nl -o demo.kicad_sch
+./target/release/pcbk symlib examples/demo.nl -o out/sym --install
+
 # 只打印工具定义
 ./target/release/pcbk mcp-schema
 ```
@@ -64,6 +68,13 @@ part U1 STM32G071 soic:8:p1.27:w5.4:l0.5
 part R1 10k 0603                   # 不写坐标 = 自动布局
 part C1 100nF 0603 @ 24 9 90       # 显式坐标 + 旋转
 net GND U1.4 C1.2 J1.2
+
+# 以下只影响原理图，不影响板文件
+title 温湿度记录仪 主控板
+rev 1.0
+company pcbk
+date 2026-12-06
+pin U1.1 PA0                        # 引脚名
 ```
 
 ### 封装语法
@@ -191,37 +202,95 @@ Ref,Val,Package,PosX,PosY,Rot,Side
 
 ## 原理图
 
-`pcbk sch` 从同样的网表生成 `.kicad_sch`，用来看、来签名、来争执——不是用来当输入。输入始终是网表，原理图是它的可视化产物，方向是单向的：网表 → 原理图，绝不是原理图 → 网表。
+`pcbk sch` 从同样的网表生成 `.kicad_sch`。方向是单向的：**网表 → 原理图**，不是反过来。输入始终是网表，原理图是它的可视化产物。
 
 ```bash
-./target/release/pcbk sch examples/pour.nl -o pour.kicad_sch
-kicad-cli sch export svg --output ./svg pour.kicad_sch     # 或者直接双击打开
+./target/release/pcbk sch examples/demo.nl -o demo.kicad_sch
+kicad-cli sch export svg --output ./svg demo.kicad_sch
 ```
 
 ```
-sch: 7 parts / 5 nets -> pour.kicad_sch  (13395 bytes)
+sch: 8 parts / 7 nets -> demo.kicad_sch  (21152 bytes)
 ```
-
-连接方式用**网络标签（label）**，不画走线。这不是偷懒：原理图里连线本身就是一个布线问题，而 label 是工程师画密集图时的标准做法——同名即同网。
-
-**验证方法**：让 KiCad 自己读回去，`kicad-cli sch export netlist` 导出的网络必须与输入网表一个不差。
-
-```
-netlist   5 nets / 19 pins match KiCad's exported netlist
-```
-
-`scripts/compare_netlists.py` 只比 ≥2 引脚的网，并剥掉 KiCad 自动加的 `/` 根前缀。为确认它不会永远通过，做过一次负面测试：把一个 label 改成 `SWDIO_X`，脚本正确报 `MISMATCH 1 net(s) differ  SWDIO: missing=['J1.3','U1.2']`。
-
-**ERC 现状**：只剩 `pin_not_connected` 5 条，这是真实的设计事实——样板里 U1 的 5/6/7 脚和 J1 的 5/6 脚确实悬空。另有 7 条 `lib_symbol_issues`，原因是通用符号定义是内嵌在文件里的、没进全局符号表；这跟封装库那边的处理一样，正解是导出 `.kicad_sym` + `sym-lib-table`，还没做。
-
-踩过的坑：
-
-- 引脚端点必须落在 **1.27mm 网格**上。第一版布局的 x=45 不是倍数，ERC 报 off-grid；更糟的是某些编辑器对这种引脚静默不连接——不报错，但网表里少了。
-- KiCad 8.0.9 不认识 `(embedded_fonts no)`，会 `Failed to load schematic file`。
-- 引脚间距 2.54mm 打出来 label 挤成一团，改成 5.08；左侧引脚的 label 得右对齐、右侧左对齐，否则文字压住引脚号。
-- 符号里的 y 轴向上，图纸 y 轴向下，引脚绝对坐标是 `Y - pin_y`。这一条弄反了，整个符号上下镜像，而 ERC 一条都不报。
 
 ![schematic](docs/schematic_preview.png)
+
+### 符号按位号前缀画
+
+网表里没有封装类别，能依据的只有位号前缀，所以符号形状从位号推：
+
+| 前缀 | 符号 | 画法 |
+|---|---|---|
+| `R` / `RN` / `RV` | `pcbk:R` | IEC 矩形 |
+| `C` | `pcbk:C` | 两片平行板 |
+| `L` / `FB` | `pcbk:L` | 三段半圆 |
+| `D`（值含 LED） | `pcbk:LED` | 三角形 + 两条出射箭头 |
+| `D` | `pcbk:D` | 三角形 + 阴极竖线 |
+| `Y` / `X` / `XTAL` | `pcbk:Y` | 两块极板 + 中间矩形 |
+| 其余 ≥3 脚 | `pcbk:BLOCK<n>` | 方框 + 左右两列引脚 |
+
+两个引脚之外的"R"（排阻）会被降级成方框——一个 4 脚的电阻符号画成电阻是错的。
+
+### 引脚名
+
+网表里的 `pin <ref>.<n> <name>` 会写进符号定义，IC 的 `PA0`、`VDD`、`BOOT0` 就是这么来的。不写就没有名字，只有引脚号。
+
+### 纸张自动选
+
+A4 → A3 → A2 → A1 → A0 依次试，第一个装得下就用；全装不下就按内容撑一张 `User` 纸。布局是两遍：先按纸宽折行，再让每行在可用宽度上均布。均布后的间距**必须量化到 1.27mm 的整数倍**——这一点踩着过一次：每行按比例均分，x 坐标就成了 52.07 这类怪数，ERC 直接报 6 条 `endpoint_off_grid`，而某些编辑器遇到这种引脚是静默不连接的。
+
+### 标题栏
+
+```
+title 温湿度记录仪 主控板
+rev 1.0
+company pcbk
+date 2026-12-06
+```
+
+四行都写进 `(title_block ...)`。日期不自动取当天，否则同一个网表两次构建就不是字节一致的了。
+
+### 连接靠 label，不画走线
+
+每个有网络的引脚端点放一个同名 label，KiCad 按文字同名合并成网。画真连线等于在原理图上跑布线，和布板是同一个 NP-hard 问题；label 也是工程师手画密集图时的常规做法。
+
+### 验证
+
+`kicad-cli sch export netlist` 读回生成的原理图，导出的网表必须和输入一个不差：
+
+```
+netlist   7 nets / 24 pins match KiCad's exported netlist
+```
+
+`scripts/compare_netlists.py` 只比 ≥2 引脚的网，并剥掉 KiCad 自动加的 `/` 根前缀。做过负面测试确认它不会永远通过：改坏一个 label 后正确报 `MISMATCH 1 net(s) differ  SWDIO: missing=['J1.3','U1.2']`。
+
+### 符号库注册
+
+`lib_symbols` 内嵌的定义能让文件自己打开，但 ERC 仍会报 `lib_symbol_issues`——符号不在任何已注册的库里。跟封装库那边是同一个坑，同一个解法：
+
+```bash
+./target/release/pcbk symlib examples/demo.nl -o out/sym --install
+```
+
+生成 `out/sym/pcbk.kicad_sym` 和一个项目级 `sym-lib-table`；`--install` 再把**绝对路径**写进全局表 `~/.config/kicad/8.0/sym-lib-table`。必须绝对：KiCad 按自己的 cwd 解析相对 uri，写相对路径就是静默加载失败。注册后 ERC 的 `lib_symbol_issues` 归零，只剩真实的 `pin_not_connected`。
+
+项目级 `sym-lib-table` 和 `fp-lib-table` 一样，只有同目录存在 `.kicad_pro` 时才被读，`kicad-cli` 更是只认全局表。
+
+### ERC 现状
+
+```
+erc       4 findings: {'pin_not_connected': 4}
+```
+
+四条都是设计事实：U1 的 BOOT0、J1 的两个 `NC`、J2 的一只脚确实没接。没有 `endpoint_off_grid`，没有 `lib_symbol_issues`。
+
+### 踩过的坑
+
+- 引脚端点必须落在 **1.27mm 网格**上。行内均布不做量化就会全掉网格，ERC 报 off-grid，某些编辑器静默不连——不报错，网表里直接少一个脚。
+- 符号坐标 y 向上、图纸 y 向下，引脚绝对坐标是 `Y − pin_y`。弄反整个符号上下镜像，ERC 一条都不报。
+- KiCad 8.0.9 不认识 `(embedded_fonts no)`，会 `Failed to load schematic file`。
+- 引脚间距 2.54mm 打出来 label 挤成一团，用 5.08；左侧引脚的 label 要右对齐，否则文字压住引脚号。
+- `kicad-cli sch export svg` 出的中文标题在无中文字体的环境里会显示成方块，这是渲染环境的字体缺失，不是文件的问题，KiCad GUI 打开正常。
 
 ## 架构
 
@@ -234,6 +303,8 @@ src/drc.rs       L2  几何/工艺规则引擎
 src/viz.rs       L2  SVG 目检渲染
 src/gerber.rs    L3  Gerber (RS-274X) + Excellon 钻孔
 src/lib_export.rs L3 .kicad_mod + fp-lib-table 导出
+src/zone.rs      L2  铺铜轮廓与挖空
+src/schematic.rs L1  .kicad_sch 生成（符号形状 / 布局 / 纸张 / 标题栏）+ .kicad_sym 导出
 src/mcp.rs       L4  MCP 工具面 + stdio server
 src/manufacturing.rs  L3  BOM / 坐标文件
 src/outline.rs   L3  板框几何（直线 + 圆角弧），板文件与 Gerber 共用

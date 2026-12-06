@@ -79,6 +79,7 @@ hdr:<行>x<列>
 4. `pcb_inspect` 核对器件数、网络数是否与预期一致。
 5. 需要人看布局时出 SVG：`pcbk svg out.kicad_pcb -o out.svg`。
 6. 需要给人看或签字，`pcb_build` 传 `schematic_path`（或命令行 `pcbk sch`）出原理图。别反向操作：原理图是产物，网表才是输入。
+   想让 ERC 不报 `lib_symbol_issues`，先跑一次 `pcbk symlib <netlist> -o <dir> --install` 注册符号库（全局表，绝对路径）。
 7. 要投板时 `pcb_export` 出 Gerber，默认阻焊每边扩 0.05mm，板厂要求 0.1 就用 `--mask-expand 0.1`。
    贴片要 BOM 和坐标：`pcb_export` 传 `format: "bom"` / `"position"`，坐标文件与 KiCad 官方逐字节一致。
 7. 交付前必须说明：DRC 只覆盖几何与工艺，电气正确性仍需人工复核；未布线网络属预期。

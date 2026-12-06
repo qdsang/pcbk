@@ -76,6 +76,7 @@ fn main() -> ExitCode {
         "lib" => cmd_lib(&args),
         "gerber" => cmd_gerber(&args),
         "sch" => cmd_sch(&args),
+        "symlib" => cmd_symlib(&args),
         "bom" => cmd_bom(&args),
         "pos" => cmd_pos(&args),
         "mcp-schema" => {
@@ -524,6 +525,113 @@ fn cmd_pos(args: &[String]) -> ExitCode {
     }
     println!("pos: {} placements -> {}", csv.lines().count() - 1, out);
     ExitCode::SUCCESS
+}
+
+fn cmd_symlib(args: &[String]) -> ExitCode {
+    let Some(input) = args.get(1).filter(|a| !a.starts_with('-')) else {
+        eprintln!("symlib: missing <netlist.nl>");
+        return ExitCode::from(2);
+    };
+    let Some(dir) = arg_value(args, "-o") else {
+        eprintln!("symlib: missing -o <dir>");
+        return ExitCode::from(2);
+    };
+    let src = match fs::read_to_string(input) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("symlib: cannot read {}: {}", input, e);
+            return ExitCode::FAILURE;
+        }
+    };
+    let nl = match model::parse_netlist(&src) {
+        Ok(n) => n,
+        Err(e) => {
+            eprintln!("symlib: netlist error: {}", e);
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Err(e) = fs::create_dir_all(&dir) {
+        eprintln!("symlib: cannot create {}: {}", dir, e);
+        return ExitCode::FAILURE;
+    }
+    let lib = format!("{}/pcbk.kicad_sym", dir);
+    let text = schematic::to_kicad_sym(&nl);
+    if let Err(e) = fs::write(&lib, &text) {
+        eprintln!("symlib: cannot write {}: {}", lib, e);
+        return ExitCode::FAILURE;
+    }
+    let table = schematic::sym_lib_table("${KIPRJMOD}/pcbk.kicad_sym");
+    if let Err(e) = fs::write(format!("{}/sym-lib-table", dir), &table) {
+        eprintln!("symlib: cannot write sym-lib-table: {}", e);
+        return ExitCode::FAILURE;
+    }
+    if args.iter().any(|a| a == "--install") {
+        match install_global_sym_table(&lib) {
+            Ok(path) => println!("symlib: registered in {}", path),
+            Err(e) => {
+                eprintln!("symlib: --install failed: {}", e);
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    let count = text.matches("\n    (symbol \"").count();
+    println!("symlib: {} symbols -> {}/pcbk.kicad_sym  ({} bytes)", count, dir, text.len());
+    ExitCode::SUCCESS
+}
+
+/// Point KiCad's *global* symbol table at a generated library.
+///
+/// A project-level `sym-lib-table` is only read when the schematic sits next to
+/// a `.kicad_pro`, and `kicad-cli` never reads it at all — same trap as the
+/// footprint side, so the fix is the same: edit the user-global table.
+fn install_global_sym_table(lib_abs: &str) -> Result<String, String> {
+    // KiCad resolves a relative uri against its own cwd, not ours: always
+    // record an absolute path or the library silently fails to load.
+    let lib_abs = fs::canonicalize(lib_abs)
+        .map_err(|e| format!("{}: {}", lib_abs, e))?
+        .to_string_lossy()
+        .to_string();
+    let lib_abs = lib_abs.as_str();
+    let home = std::env::var("HOME").map_err(|_| "HOME is not set".to_string())?;
+    let root = std::path::PathBuf::from(&home).join(".config/kicad");
+    // newest versioned config dir that KiCad actually created
+    let mut versions: Vec<_> = fs::read_dir(&root)
+        .map_err(|e| format!("{}: {}", root.display(), e))?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    versions.sort();
+    let dir = versions
+        .pop()
+        .ok_or_else(|| format!("no KiCad config directory under {}", root.display()))?;
+    let path = dir.join("sym-lib-table");
+    let entry = format!(
+        "  (lib (name \"pcbk\")(type \"KiCad\")(uri \"{}\")(options \"\")(descr \"pcbk generated symbols\"))\n",
+        lib_abs
+    );
+    let existing = fs::read_to_string(&path).unwrap_or_default();
+    let body = if existing.trim().is_empty() {
+        format!("(sym_lib_table\n{entry})\n")
+    } else if existing.contains("(name \"pcbk\")") {
+        // replace our own stale line, keep everything else
+        let mut out = String::new();
+        for line in existing.lines() {
+            if line.contains("(name \"pcbk\")") {
+                out.push_str(&entry);
+            } else {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        out
+    } else if let Some(pos) = existing.rfind(')') {
+        format!("{}{}{}", &existing[..pos], entry, &existing[pos..])
+    } else {
+        format!("(sym_lib_table\n{entry})\n")
+    };
+    fs::write(&path, body).map_err(|e| format!("{}: {}", path.display(), e))?;
+    Ok(path.display().to_string())
 }
 
 fn cmd_sch(args: &[String]) -> ExitCode {

@@ -215,22 +215,38 @@ PY
 
 echo
 echo "=== Case H: schematic round-trip ==="
-$BIN sch examples/pour.nl -o "$OUT/pour.kicad_sch" | sed 's/^/  /'
-kicad-cli sch export netlist --output "$OUT/pour.net" "$OUT/pour.kicad_sch" >/dev/null 2>&1
-python3 scripts/compare_netlists.py examples/pour.nl "$OUT/pour.net" || fail=1
-kicad-cli sch erc --format json -o "$OUT/pour_erc.json" "$OUT/pour.kicad_sch" >/dev/null 2>&1
-python3 - "$OUT/pour_erc.json" <<'PY'
+$BIN sch examples/demo.nl -o "$OUT/demo.kicad_sch" | sed 's/^/  /'
+kicad-cli sch export netlist --output "$OUT/demo.net" "$OUT/demo.kicad_sch" >/dev/null 2>&1
+python3 scripts/compare_netlists.py examples/demo.nl "$OUT/demo.net" || fail=1
+
+# register the generated symbol library globally, then ERC must not complain
+# about unknown symbols any more — the same move as fp-lib-table on the board
+$BIN symlib examples/demo.nl -o "$OUT/sym" --install | sed 's/^/  /'
+kicad-cli sch erc --format json -o "$OUT/demo_erc.json" "$OUT/demo.kicad_sch" >/dev/null 2>&1
+python3 - "$OUT/demo_erc.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
 from collections import Counter
 c = Counter(v["type"] for s in d["sheets"] for v in s["violations"])
-# lib_symbol_issues: our symbol library is not registered globally (same class
-# of environment noise as lib_footprint_issues on the board side).
-# pin_not_connected: real design facts — those pins have no net.
-noise = c.get("lib_symbol_issues", 0)
-real = {k: v for k, v in c.items() if k != "lib_symbol_issues"}
-print(f"  erc       {sum(real.values())} findings {real} (+{noise} library-registration warnings)")
-sys.exit(1 if any(k != "pin_not_connected" for k in real) else 0)
+# pin_not_connected: real design facts — those pins carry no net.
+# Anything else (off-grid endpoints, unknown symbols, duplicate refs) is our bug.
+print(f"  erc       {sum(c.values())} findings: {dict(c)}")
+sys.exit(1 if any(k != "pin_not_connected" for k in c) else 0)
+PY
+[ $? -eq 0 ] || fail=1
+
+# a symbol that is off the 1.27 mm grid silently fails to connect in some
+# editors, so check the endpoints of every label the generator emitted
+python3 - "$OUT/demo.kicad_sch" <<'PY'
+import re, sys
+text = open(sys.argv[1]).read()
+bad = []
+for m in re.finditer(r'\(label "[^"]*" \(at (-?[\d.]+) (-?[\d.]+)', text):
+    x, y = float(m.group(1)), float(m.group(2))
+    if abs(round(x / 1.27) * 1.27 - x) > 1e-6 or abs(round(y / 1.27) * 1.27 - y) > 1e-6:
+        bad.append((x, y))
+print(f"  grid      {len(bad)} off-grid label endpoints")
+sys.exit(1 if bad else 0)
 PY
 [ $? -eq 0 ] || fail=1
 

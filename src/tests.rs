@@ -439,9 +439,11 @@ fn schematic_emits_one_label_per_connected_pin() {
     assert_eq!(sch.matches("(label ").count(), 4);
     assert!(sch.contains("\"A\""));
     assert!(sch.contains("\"GND\""));
-    // one shared symbol definition for the pin count, two instances using it
-    assert_eq!(sch.matches("(symbol \"pcbk:DIP2\"").count(), 1, "symbol defined once");
-    assert_eq!(sch.matches("(lib_id \"pcbk:DIP2\")").count(), 2, "two instances");
+    // an R and a C do not share a symbol: each kind draws its own shape
+    assert_eq!(sch.matches("(symbol \"pcbk:R\"").count(), 1, "resistor drawn once");
+    assert_eq!(sch.matches("(symbol \"pcbk:C\"").count(), 1, "capacitor drawn once");
+    assert_eq!(sch.matches("(lib_id \"pcbk:R\")").count(), 1);
+    assert_eq!(sch.matches("(lib_id \"pcbk:C\")").count(), 1);
 }
 
 #[test]
@@ -465,4 +467,71 @@ fn schematic_is_deterministic() {
     let a = crate::schematic::to_kicad_sch(&model::parse_netlist(src).unwrap());
     let b = crate::schematic::to_kicad_sch(&model::parse_netlist(src).unwrap());
     assert_eq!(a, b, "uuid generation must be deterministic");
+}
+
+#[test]
+fn schematic_picks_a_symbol_shape_from_the_reference() {
+    let nl = model::parse_netlist(
+        "board 40 30\npart U1 MCU soic:8:p1.27:w6.0:l0.4\npart R1 10k 0603\npart C1 100n 0603\npart D1 LED 0603\npart D2 1N4148 0603\npart Y1 8MHz 0603\n",
+    )
+    .unwrap();
+    let sch = crate::schematic::to_kicad_sch(&nl);
+    for want in ["pcbk:R", "pcbk:C", "pcbk:LED", "pcbk:D", "pcbk:Y", "pcbk:BLOCK8"] {
+        assert!(sch.contains(&format!("(symbol \"{want}\"")), "missing symbol {want}");
+    }
+    // bodies differ per kind: the diode is a closed triangle, the resistor a box
+    assert!(sch.contains("(polyline (pts (xy -1.27 -1.27) (xy -1.27 1.27) (xy 1.27 0) (xy -1.27 -1.27))"),
+        "diode drawn as a triangle");
+    assert!(sch.contains("(rectangle (start -1.905 -0.889) (end 1.905 0.889)"),
+        "resistor drawn as an IEC box");
+}
+
+#[test]
+fn schematic_carries_pin_names_and_the_title_block() {
+    let nl = model::parse_netlist(
+        "title 测试板\nrev 2.1\ncompany pcbk\ndate 2026-12-06\nboard 40 30\npart U1 MCU soic:8:p1.27:w6.0:l0.4\npin U1.1 VDD\npin U1.2 GND\nnet A U1.1\nnet GND U1.2\n",
+    )
+    .unwrap();
+    let sch = crate::schematic::to_kicad_sch(&nl);
+    assert!(sch.contains("(name \"VDD\""), "pin name must land inside the symbol");
+    assert!(sch.contains("(name \"GND\""));
+    assert!(sch.contains("(title \"测试板\")"));
+    assert!(sch.contains("(rev \"2.1\")"));
+    assert!(sch.contains("(date \"2026-12-06\")"));
+    assert!(sch.contains("(company \"pcbk\")"));
+}
+
+#[test]
+fn symbol_library_drops_the_library_prefix() {
+    let nl = model::parse_netlist("board 40 30\npart R1 10k 0603\npart U1 MCU soic:8:p1.27:w6.0:l0.4\nnet A R1.1 U1.1\n").unwrap();
+    let lib = crate::schematic::to_kicad_sym(&nl);
+    assert!(lib.starts_with("(kicad_symbol_lib"));
+    assert!(!lib.contains("pcbk:"), "a standalone library must not prefix its own names");
+    assert!(lib.contains("(symbol \"R\""));
+    assert!(lib.contains("(symbol \"BLOCK8\""));
+}
+
+#[test]
+fn sheet_grows_only_when_the_drawing_no_longer_fits() {
+    let small = model::parse_netlist("board 40 30\npart R1 10k 0603\npart R2 10k 0603\nnet A R1.1 R2.1\n").unwrap();
+    let big_src = (0..120)
+        .map(|i| format!("part R{i} 10k 0603\n"))
+        .collect::<String>();
+    let big = model::parse_netlist(&format!("board 400 300\n{big_src}")).unwrap();
+    let a = crate::schematic::to_kicad_sch(&small);
+    let b = crate::schematic::to_kicad_sch(&big);
+    assert!(a.contains("(paper \"A4\")"), "two parts fit on A4");
+    assert!(!b.contains("(paper \"A4\")"), "120 parts must move to a bigger sheet");
+}
+
+#[test]
+fn labels_avoid_pin_numbers_on_both_sides() {
+    let nl = model::parse_netlist("board 40 30\npart U1 MCU soic:8:p1.27:w6.0:l0.4\nnet A U1.1\nnet B U1.5\n").unwrap();
+    let sch = crate::schematic::to_kicad_sch(&nl);
+    // the justify flag sits on the line after the label header, so grab the block
+    let blocks: Vec<&str> = sch.split("(label ").skip(1).collect();
+    let left = blocks.iter().find(|b| b.starts_with("\"A\"")).unwrap();
+    let right = blocks.iter().find(|b| b.starts_with("\"B\"")).unwrap();
+    assert!(left[..120].contains("right bottom"), "left pin label runs leftwards: {}", &left[..120]);
+    assert!(right[..120].contains("left bottom"), "right pin label runs rightwards");
 }

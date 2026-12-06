@@ -46,6 +46,14 @@ pub struct Net {
     pub pins: Vec<(String, String)>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct TitleBlock {
+    pub title: String,
+    pub date: String,
+    pub rev: String,
+    pub company: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct Netlist {
     pub board: BoardSpec,
@@ -53,6 +61,9 @@ pub struct Netlist {
     pub nets: Vec<Net>,
     /// `pour <net> [top|bottom|both]` — one ground pour, optional.
     pub pour: Option<PourRequest>,
+    /// `pin <ref>.<n> <name>` — optional pin names, schematic only.
+    pub pin_names: std::collections::BTreeMap<(String, String), String>,
+    pub title: TitleBlock,
 }
 
 /// Raw pour request, resolved to a net index later (the net table is only
@@ -99,6 +110,9 @@ pub fn parse_netlist(src: &str) -> Result<Netlist, String> {
     let mut parts: Vec<Part> = Vec::new();
     let mut nets: Vec<Net> = Vec::new();
     let mut pour: Option<PourRequest> = None;
+    let mut pin_names: std::collections::BTreeMap<(String, String), String> =
+        std::collections::BTreeMap::new();
+    let mut title = TitleBlock::default();
     // (ref, pin) -> net name, to catch a pad claimed by two nets
     let mut pin_owner: std::collections::HashMap<(String, String), String> =
         std::collections::HashMap::new();
@@ -137,6 +151,27 @@ pub fn parse_netlist(src: &str) -> Result<Netlist, String> {
                     other => return Err(err(&format!("pour side must be top/bottom/both, got {other}"))),
                 };
                 pour = Some(PourRequest { net: toks[1].to_string(), top, bottom });
+            }
+            "title" | "date" | "rev" | "company" => {
+                let v = line[toks[0].len()..].trim().trim_matches('"').to_string();
+                match toks[0] {
+                    "title" => title.title = v,
+                    "date" => title.date = v,
+                    "rev" => title.rev = v,
+                    _ => title.company = v,
+                }
+            }
+            "pin" => {
+                if toks.len() < 3 {
+                    return Err(err("pin needs `<ref>.<pin> <name>`"));
+                }
+                let (r, p) = toks[1]
+                    .split_once('.')
+                    .ok_or_else(|| err("pin target must be `<ref>.<pin>`"))?;
+                if !parts.iter().any(|x| x.reference == r) {
+                    return Err(err(&format!("pin name for unknown part `{}`", r)));
+                }
+                pin_names.insert((r.to_string(), p.to_string()), toks[2..].join(" "));
             }
             "part" => {
                 if toks.len() < 4 {
@@ -220,7 +255,7 @@ pub fn parse_netlist(src: &str) -> Result<Netlist, String> {
     if parts.is_empty() {
         return Err("netlist has no parts".into());
     }
-    let mut nl = Netlist { board, parts, nets, pour };
+    let mut nl = Netlist { board, parts, nets, pour, pin_names, title };
     auto_place(&mut nl);
     Ok(nl)
 }
