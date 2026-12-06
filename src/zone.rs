@@ -260,7 +260,7 @@ pub fn islands(b: &PlacedBoard, p: &Pour) -> Vec<(f64, f64, f64, f64)> {
     out
 }
 
-fn point_in_poly(poly: &Poly, x: f64, y: f64) -> bool {
+pub fn point_in_poly(poly: &Poly, x: f64, y: f64) -> bool {
     let mut inside = false;
     let n = poly.len();
     let mut j = n - 1;

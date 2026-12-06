@@ -7,6 +7,8 @@
 
 mod board;
 mod drc;
+mod dsn;
+mod fill;
 mod footprint;
 mod gerber;
 mod lib_export;
@@ -15,6 +17,7 @@ mod mcp;
 mod model;
 mod outline;
 mod schematic;
+mod ses;
 mod sexpr;
 mod silk_font;
 mod viz;
@@ -39,6 +42,8 @@ fn usage() -> String {
         "  pcbk svg <file.kicad_pcb> -o <out.svg> [--scale 10]",
         "  pcbk lib <netlist.nl> -o <dir>        # emit .kicad_mod + fp-lib-table",
         "  pcbk gerber <file.kicad_pcb> -o <dir> # export Gerber + Excellon",
+        "  pcbk dsn <board> -o <out.dsn>         # Specctra session for a router",
+        "  pcbk import-ses <board> <route.ses> -o <out.kicad_pcb>",
         "  pcbk mcp-schema                      # MCP tool definitions as JSON",
         "",
         "NETLIST:",
@@ -79,6 +84,8 @@ fn main() -> ExitCode {
         "symlib" => cmd_symlib(&args),
         "bom" => cmd_bom(&args),
         "pos" => cmd_pos(&args),
+        "dsn" => cmd_dsn(&args),
+        "import-ses" => cmd_import_ses(&args),
         "mcp-schema" => {
             println!("{}", mcp::tools_json());
             ExitCode::SUCCESS
@@ -97,6 +104,104 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+/// Write the Specctra DSN a router reads.
+fn cmd_dsn(args: &[String]) -> ExitCode {
+    let Some(input) = args.get(1).filter(|a| !a.starts_with('-')) else {
+        eprintln!("dsn: missing <file.kicad_pcb>");
+        return ExitCode::from(2);
+    };
+    let out = arg_value(args, "-o").unwrap_or_else(|| input.replace(".kicad_pcb", ".dsn"));
+    let src = match fs::read_to_string(input) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("dsn: {}: {}", input, e);
+            return ExitCode::from(1);
+        }
+    };
+    let placed = match board::parse_board(&src) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("dsn: parse: {}", e);
+            return ExitCode::from(1);
+        }
+    };
+    let name = std::path::Path::new(&out)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("board")
+        .to_string();
+    let txt = dsn::export(&placed, &name);
+    if let Err(e) = fs::write(&out, &txt) {
+        eprintln!("dsn: write {}: {}", out, e);
+        return ExitCode::from(1);
+    }
+    println!("  dsn       {} ({} parts, {} nets)", out, placed.footprints.len(), placed.nets.len().saturating_sub(1));
+    ExitCode::SUCCESS
+}
+
+/// Take the wires a router laid down and merge them into the placed board,
+/// then refill the pour around them.
+fn cmd_import_ses(args: &[String]) -> ExitCode {
+    let pos: Vec<&String> = args.iter().skip(1).filter(|a| !a.starts_with('-')).collect();
+    let (Some(board), Some(ses)) = (pos.first(), pos.get(1)) else {
+        eprintln!("import-ses: usage: pcbk import-ses <board> <route.ses> -o <out>");
+        return ExitCode::from(2);
+    };
+    let out = arg_value(args, "-o").unwrap_or_else(|| board.replace(".kicad_pcb", "_routed.kicad_pcb"));
+
+    let src = match fs::read_to_string(board.as_str()) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("import-ses: {}: {}", board, e);
+            return ExitCode::from(1);
+        }
+    };
+    let mut placed = match board::parse_board(&src) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("import-ses: parse: {}", e);
+            return ExitCode::from(1);
+        }
+    };
+    let ses_src = match fs::read_to_string(ses.as_str()) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("import-ses: {}: {}", ses, e);
+            return ExitCode::from(1);
+        }
+    };
+    let (routes, vias) = match ses::parse(&ses_src) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("import-ses: {}", e);
+            return ExitCode::from(1);
+        }
+    };
+
+    let t0 = Instant::now();
+    let track_count = routes.iter().map(|r| r.pts.len().saturating_sub(1)).sum::<usize>();
+    ses::apply(&mut placed, &routes, &vias);
+    let txt = board::to_kicad_pcb(&placed);
+    if let Err(e) = fs::write(&out, &txt) {
+        eprintln!("import-ses: write {}: {}", out, e);
+        return ExitCode::from(1);
+    }
+    let fill = if placed.pour.is_some() {
+        crate::fill::fill(&placed, placed.pour.as_ref().unwrap(), false).len()
+    } else {
+        0
+    };
+    println!(
+        "  import    {} tracks, {} vias, {} fill polygons -> {}  ({:.1} ms)",
+        track_count,
+        vias.len(),
+        fill,
+        out,
+        t0.elapsed().as_secs_f64() * 1000.0
+    );
+    ExitCode::SUCCESS
 }
 
 fn cmd_build(args: &[String]) -> ExitCode {

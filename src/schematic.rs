@@ -746,7 +746,7 @@ fn render_page(
             // once the row is spread, so the limit has to clear that.
             let span = (a.0 - b.0).abs() + (a.1 - b.1).abs();
             let dy = (a.1 - b.1).abs();
-            if span > 80.0 || dy > 30.0 || !with_wires {
+            if span > 80.0 || dy > 60.0 || !with_wires {
                 labelled.extend(idxs.iter().copied());
                 continue;
             }

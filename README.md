@@ -20,7 +20,7 @@ pcbk 只做这三件事，把渲染、拖拽、布线器全部砍掉。**它不�
 
 | 指标 | 数值 |
 |---|---|
-| 二进制体积 | 883 KB（903208 字节，无外部动态库） |
+| 二进制体积 | 941 KB（964112 字节，无外部动态库） |
 | MCP 工具 schema | 2597 字节 / 约 721 token，4 个工具 |
 | 样板板构建 | 8 器件 / 26 焊盘 / 8 网络，8068 字节，1.33 ms |
 | 端到端案例 | 32 器件 / 124 焊盘 / 26 网络，100×75 板，7.5 ms |
@@ -196,6 +196,22 @@ pour GND top          # top / bottom / both
 - 最后重画全部焊盘
 
 **这里踩过一个会直接废板的坑**：负片 flash 会擦掉它下面的一切，包括已经画好的焊盘。第一版先画焊盘再挖孔，结果每个焊盘被自己的 clearance 环整个吃掉——铜皮正确、孔正确、焊盘没了，而任何 DRC 都不会报。
+
+### 填充是 pcbk 自己算的
+
+铜最终要写进 `.kicad_pcb` 的 `filled_polygon`，一开始这一步留给了 KiCad（打开板子按 `B`）。这意味着链路末端仍然要装 KiCad 的 python 模块，和"免安装"直接冲突，所以改成了自己算。
+
+做法是 0.2mm 栅格上的布尔，不是精确的多边形裁切：精确布尔要对着圆角焊盘和任意角度的走线做一遍 clipper，那是另一类数值失败；栅格笨，但不会算出不合法的形状。格子判定在格心，多留 0.18mm 余量，保证格子的角也不会侵入间隙。
+
+顺序：铺满 → 挖掉外来铜（焊盘按 clearance、走线按半宽+clearance）→ 清掉一格宽的细条 → 打辐条 → 从 GND 焊盘泛滥，删掉泛滥不到的 → 给封闭孔洞开一条一格宽的走廊 → 再删一次泛滥不到的 → 沿边界追踪成环。
+
+三个必须这么做的理由，都是实测撞出来的：
+
+- **KiCad 的 `isolated_copper` 是逐个 `filled_polygon` 判的**，不是先并集再判。最早写成 846 个矩形，几何上连成一片，KiCad 报 199 个"孤立铜"——它不认共享边。
+- **孔必须自己切开**。一个焊盘在铜皮中间，周围那圈间隙是闭合孔，单个环描述不了带孔区域；KiCad 落盘时是"切割"过的，这里用一格宽的走廊代替零宽切缝。
+- **一格宽的铜会被判 `copper_sliver`**（`min_thickness` 是 0.25mm），所以铺完之后要先清细条，再打辐条——顺序反了会把辐条削瘦，DRC 又变成 `starved_thermal`。
+
+代价：铜的边缘是 0.2mm 的阶梯，孔口多一条 0.2mm 的隔离缝。前者肉眼在高倍放不下才看得出，后者在电气上等价（缝两侧是同网络）。
 
 ### 热焊盘
 
@@ -377,7 +393,7 @@ scripts/route.sh examples/node.nl build/node                      # 布线 + 铺
 scripts/route.sh examples/node.nl build/node
   route     Auto-routing was completed in 5.97 seconds.
   route     Route optimization was completed in 36.02 seconds and it improved the design by ~52.00%.
-  import    260 tracks, 15 vias -> build/node_routed.kicad_pcb
+  import    408 tracks, 12 vias, 9 fill polygons -> build/node_routed.kicad_pcb
   drc       0 violations {}, 0 unconnected
 ```
 
@@ -386,7 +402,7 @@ scripts/route.sh examples/node.nl build/node
 - **DSN 里不能带铺铜**。zone 导出成 plane，布线器不碰 plane，GND 就整片不布，板子回来 63 个焊盘全悬空。
 - **freerouting 1.9 的入口是 GUI 类**，`-Djava.awt.headless=true` 会崩在 `getScreenSize`。要真 Xvfb，而且要装 `openjdk-17-jre`（不是 `-headless` 那个包，缺 `libawt_xawt.so`）。
 
-布线后由 KiCad 自己的 `ZONE_FILLER` 填铜——铺铜参数是我们写的、几何是 KiCad 算的，这样 DRC 认，Gerber 也对得上。
+布线后由 pcbk 自己填铜（见下节），KiCad 只在最后用来核对，不参与生成。
 
 ## 架构
 
@@ -399,7 +415,10 @@ src/drc.rs       L2  几何/工艺规则引擎
 src/viz.rs       L2  SVG 目检渲染
 src/gerber.rs    L3  Gerber (RS-274X) + Excellon 钻孔
 src/lib_export.rs L3 .kicad_mod + fp-lib-table 导出
-src/zone.rs      L2  铺铜轮廓与挖空
+src/zone.rs      L2  铺铜轮廓、挖空、热焊盘、孤岛
+src/fill.rs      L2  栅格填充 → 边界环（写 filled_polygon）
+src/dsn.rs       L3  Specctra DSN 导出
+src/ses.rs       L3  Specctra SES 回读
 src/schematic.rs L1  .kicad_sch 生成（符号形状 / 布局 / 纸张 / 标题栏）+ .kicad_sym 导出
 src/mcp.rs       L4  MCP 工具面 + stdio server
 src/manufacturing.rs  L3  BOM / 坐标文件

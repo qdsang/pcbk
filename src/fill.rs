@@ -1,0 +1,532 @@
+//! Zone filling without KiCad.
+//!
+//! `build` used to emit a zone outline and leave the copper to whoever opened
+//! the board — KiCad fills on load and on the `B` key. That made the last step
+//! of the pipeline depend on the very program this tool exists to avoid, so the
+//! fill is computed here instead and written out as `filled_polygon` entries.
+//!
+//! The geometry is done on a 0.2 mm grid rather than by exact polygon booleans.
+//! Booleans against rounded pad shapes and arbitrary track angles mean a
+//! general clipper with its own class of numerical failures; a grid with a
+//! conservative margin is dumber but it cannot produce an illegal shape. The
+//! cost is that the copper edge is stepped at 0.2 mm and sits a little further
+//! back from obstacles than the rules require — both harmless, one visible at
+//! high zoom.
+//!
+//! Order of operations mirrors what a person does by hand: pour the plane,
+//! knock out everything foreign, put thermal spokes back on the pads that
+//! belong to the net, then flood fill from those pads and delete whatever the
+//! fill never reached.
+
+use crate::board::PlacedBoard;
+use crate::zone::Pour;
+
+/// Grid pitch. 0.2 mm keeps the step below the 0.25 mm zone `min_thickness`,
+/// so no rectangle is too thin for KiCad to keep.
+const CELL: f64 = 0.2;
+
+/// Extra pull-back on top of the rule clearance. The grid test is done at the
+/// cell centre, so a cell that passes can still have a corner `CELL * sqrt(2)/2`
+/// closer to the obstacle; this covers that with room to spare.
+const MARGIN: f64 = 0.18;
+
+struct R {
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+}
+
+impl R {
+    fn hit(&self, x: f64, y: f64) -> bool {
+        x >= self.x0 && x <= self.x1 && y >= self.y0 && y <= self.y1
+    }
+}
+
+/// Everything the plane has to keep away from, in the form the grid test
+/// wants. Kept as data so the spoke stamp can ask the same question.
+struct Blocker {
+    hard: Vec<R>,
+    thermal: Vec<R>,
+    segs: Vec<(f64, f64, f64, f64, f64)>,
+    dots: Vec<(f64, f64, f64)>,
+    net: usize,
+}
+
+impl Blocker {
+    /// True when copper may not be placed at this point.
+    fn hit(&self, x: f64, y: f64) -> bool {
+        if self.hard.iter().any(|r| r.hit(x, y)) {
+            return true;
+        }
+        if self.segs.iter().any(|&(x1, y1, x2, y2, r)| seg_dist(x, y, x1, y1, x2, y2) < r) {
+            return true;
+        }
+        if self.dots.iter().any(|&(cx, cy, r)| ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() < r) {
+            return true;
+        }
+        false
+    }
+
+    /// Same question, ignoring the thermal gap: a spoke is allowed inside its
+    /// own pad's relief, just not inside anyone else's copper.
+    fn hit_foreign(&self, x: f64, y: f64) -> bool {
+        if self.hard.iter().any(|r| r.hit(x, y)) {
+            return true;
+        }
+        if self.segs.iter().any(|&(x1, y1, x2, y2, r)| seg_dist(x, y, x1, y1, x2, y2) < r) {
+            return true;
+        }
+        if self.dots.iter().any(|&(cx, cy, r)| ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() < r) {
+            return true;
+        }
+        false
+    }
+}
+
+fn seg_dist(px: f64, py: f64, x1: f64, y1: f64, x2: f64, y2: f64) -> f64 {
+    let (dx, dy) = (x2 - x1, y2 - y1);
+    let len2 = dx * dx + dy * dy;
+    if len2 <= 1e-12 {
+        return ((px - x1).powi(2) + (py - y1).powi(2)).sqrt();
+    }
+    let t = (((px - x1) * dx + (py - y1) * dy) / len2).clamp(0.0, 1.0);
+    let (cx, cy) = (x1 + t * dx, y1 + t * dy);
+    ((px - cx).powi(2) + (py - cy).powi(2)).sqrt()
+}
+
+/// Copper rectangles for one side of the board, already free of stranded
+/// slivers. Empty when the board has no pour.
+pub fn fill(b: &PlacedBoard, p: &Pour, back: bool) -> Vec<Vec<(f64, f64)>> {
+    let poly = crate::zone::outline(b, p);
+    if poly.len() < 3 {
+        return Vec::new();
+    }
+    let (w, h) = (b.board.width, b.board.height);
+    let nx = (w / CELL).ceil() as usize;
+    let ny = (h / CELL).ceil() as usize;
+    if nx == 0 || ny == 0 {
+        return Vec::new();
+    }
+
+    // obstacles: full clearance around foreign copper, thermal gap around our
+    // own pads (the spokes go back in afterwards)
+    let mut hard: Vec<R> = Vec::new();
+    let mut thermal: Vec<R> = Vec::new();
+    for fp in &b.footprints {
+        for pad in &fp.pads {
+            // surface pads only exist on the top; through holes on both
+            if back && pad.drill.is_none() {
+                continue;
+            }
+            let (hw, hh) = (pad.w / 2.0, pad.h / 2.0);
+            if pad.net == p.net_index {
+                let g = p.thermal_gap;
+                thermal.push(R { x0: pad.x - hw - g, y0: pad.y - hh - g, x1: pad.x + hw + g, y1: pad.y + hh + g });
+            } else {
+                let g = p.clearance + MARGIN;
+                hard.push(R { x0: pad.x - hw - g, y0: pad.y - hh - g, x1: pad.x + hw + g, y1: pad.y + hh + g });
+            }
+        }
+    }
+
+    // tracks and vias of other nets; the poured net's own copper is part of
+    // the plane and needs no gap
+    let mut segs: Vec<(f64, f64, f64, f64, f64)> = Vec::new();
+    for t in &b.tracks {
+        if t.back != back || t.net == p.net_index {
+            continue;
+        }
+        segs.push((t.x1, t.y1, t.x2, t.y2, t.width / 2.0 + p.clearance + MARGIN));
+    }
+    let mut dots: Vec<(f64, f64, f64)> = Vec::new();
+    for v in &b.vias {
+        if v.net == p.net_index {
+            continue;
+        }
+        dots.push((v.x, v.y, v.size / 2.0 + p.clearance + MARGIN));
+    }
+
+    let blocker = Blocker { hard, thermal, segs, dots, net: p.net_index };
+
+    // 0 = no copper, 1 = copper, 2 = reached from a poured pad
+    let mut grid = vec![0u8; nx * ny];
+    for j in 0..ny {
+        let y = (j as f64 + 0.5) * CELL;
+        for i in 0..nx {
+            let x = (i as f64 + 0.5) * CELL;
+            if !crate::zone::point_in_poly(&poly, x, y) {
+                continue;
+            }
+            if blocker.thermal.iter().any(|r| r.hit(x, y)) || blocker.hit(x, y) {
+                continue;
+            }
+            grid[j * nx + i] = 1;
+        }
+    }
+
+    // copper one cell wide reads as a sliver to KiCad's DRC, which refuses to
+    // keep anything thinner than the zone's min_thickness. Done before the
+    // spokes go back so the thinning cannot eat a spoke down to one arm.
+    strip_slivers(&mut grid, nx, ny);
+
+    // Put the spokes back: they cross their own thermal gap by design, but the
+    // old version stamped them blind, and a spoke that ran into a neighbouring
+    // net's track put copper inside its clearance. Every cell is now checked
+    // against foreign copper only.
+    for pad in crate::zone::poured_pads(b, p) {
+        for (x0, y0, x1, y1) in crate::zone::thermal_spokes(pad, p) {
+            stamp(&mut grid, nx, ny, x0, y0, x1, y1, &blocker);
+        }
+    }
+
+    let seeds = seed_cells(b, p, nx, ny);
+    prune(&mut grid, nx, ny, &seeds);
+
+    // Sealed voids. A pad in the middle of the plane is enclosed by its own
+    // clearance, and a single closed ring cannot describe a region with a hole
+    // in it — KiCad stores fills fractured, with a zero-width cut. This writes
+    // a cut of one cell instead, from every enclosed void to the nearest
+    // outside copper, so all rings come out simply connected. One cell is
+    // below what a fabricator resolves, and the plane stays one net on both
+    // sides of the cut.
+    carve_voids(&mut grid, nx, ny);
+
+    // cutting corridors can strand a piece; drop whatever no longer touches a
+    // pad of the net
+    prune(&mut grid, nx, ny, &seeds);
+
+    contours(&grid, nx, ny)
+}
+
+/// Open a corridor from every enclosed void out to the board edge.
+fn carve_voids(grid: &mut [u8], nx: usize, ny: usize) {
+    let outside = |grid: &[u8], i: usize, j: usize| grid[j * nx + i] == 0;
+
+    loop {
+        // flood the outside of the copper
+        let mut reach = vec![false; nx * ny];
+        let mut stack: Vec<usize> = Vec::new();
+        for i in 0..nx {
+            for j in [0, ny - 1] {
+                let k = j * nx + i;
+                if outside(grid, i, j) && !reach[k] {
+                    reach[k] = true;
+                    stack.push(k);
+                }
+            }
+        }
+        for j in 0..ny {
+            for i in [0, nx - 1] {
+                let k = j * nx + i;
+                if outside(grid, i, j) && !reach[k] {
+                    reach[k] = true;
+                    stack.push(k);
+                }
+            }
+        }
+        while let Some(k) = stack.pop() {
+            let (i, j) = (k % nx, k / nx);
+            for (di, dj) in [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)] {
+                let (a, b) = (i as i32 + di, j as i32 + dj);
+                if a < 0 || b < 0 || a >= nx as i32 || b >= ny as i32 {
+                    continue;
+                }
+                let kk = b as usize * nx + a as usize;
+                if grid[kk] == 0 && !reach[kk] {
+                    reach[kk] = true;
+                    stack.push(kk);
+                }
+            }
+        }
+
+        // first cell that is empty but unreachable: the seed of a sealed void
+        let seed = (0..nx * ny).find(|&k| grid[k] == 0 && !reach[k]);
+        let Some(seed) = seed else { return };
+
+        // breadth-first through copper, looking for the reachable side
+        let mut prev = vec![usize::MAX; nx * ny];
+        let mut queue: Vec<usize> = vec![seed];
+        prev[seed] = seed;
+        let mut hit = usize::MAX;
+        let mut head = 0;
+        while head < queue.len() && hit == usize::MAX {
+            let k = queue[head];
+            head += 1;
+            let (i, j) = (k % nx, k / nx);
+            for (di, dj) in [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)] {
+                let (a, b) = (i as i32 + di, j as i32 + dj);
+                if a < 0 || b < 0 || a >= nx as i32 || b >= ny as i32 {
+                    continue;
+                }
+                let kk = b as usize * nx + a as usize;
+                if prev[kk] != usize::MAX {
+                    continue;
+                }
+                if reach[kk] {
+                    prev[kk] = k;
+                    hit = kk;
+                    break;
+                }
+                prev[kk] = k;
+                queue.push(kk);
+            }
+        }
+        if hit == usize::MAX {
+            // nothing reachable: leave it, the island pass will drop it
+            grid[seed] = 1;
+            continue;
+        }
+
+        // walk back and clear the corridor
+        let mut k = hit;
+        while k != seed {
+            if grid[k] != 0 {
+                grid[k] = 0;
+            }
+            k = prev[k];
+        }
+        grid[seed] = 0;
+    }
+}
+
+fn stamp(grid: &mut [u8], nx: usize, ny: usize, x0: f64, y0: f64, x1: f64, y1: f64, blocker: &Blocker) {
+    let i0 = (x0 / CELL).floor().max(0.0) as usize;
+    let i1 = ((x1 / CELL).ceil() as usize).min(nx.saturating_sub(1));
+    let j0 = (y0 / CELL).floor().max(0.0) as usize;
+    let j1 = ((y1 / CELL).ceil() as usize).min(ny.saturating_sub(1));
+    for j in j0..=j1 {
+        let y = (j as f64 + 0.5) * CELL;
+        for i in i0..=i1 {
+            let x = (i as f64 + 0.5) * CELL;
+            if blocker.hit_foreign(x, y) {
+                continue;
+            }
+            grid[j * nx + i] = 1;
+        }
+    }
+}
+
+/// Trace the boundary of the filled grid into closed rings, one per connected
+/// region plus one per hole inside it.
+///
+/// Why not rectangles: KiCad decides `isolated_copper` per stored polygon, not
+/// on the union of them, so 846 one-cell rectangles turn into hundreds of
+/// "islands" that are electrically one plane. A single ring per region is what
+/// KiCad itself writes, and it is also far smaller.
+pub fn contours(grid: &[u8], nx: usize, ny: usize) -> Vec<Vec<(f64, f64)>> {
+    use std::collections::HashMap;
+
+    let solid = |i: i32, j: i32| -> bool {
+        i >= 0 && j >= 0 && (i as usize) < nx && (j as usize) < ny && grid[j as usize * nx + i as usize] != 0
+    };
+
+    // directed boundary edges, copper kept on the right; coordinates are grid
+    // vertices, so a cell (i,j) spans (i,j)..(i+1,j+1)
+    let mut next: HashMap<(i32, i32), Vec<(i32, i32)>> = HashMap::new();
+    for j in 0..ny as i32 {
+        for i in 0..nx as i32 {
+            if !solid(i, j) {
+                continue;
+            }
+            let mut add = |a: (i32, i32), b: (i32, i32)| {
+                next.entry(a).or_default().push(b);
+            };
+            if !solid(i, j - 1) {
+                add((i, j), (i + 1, j));
+            }
+            if !solid(i + 1, j) {
+                add((i + 1, j), (i + 1, j + 1));
+            }
+            if !solid(i, j + 1) {
+                add((i + 1, j + 1), (i, j + 1));
+            }
+            if !solid(i - 1, j) {
+                add((i, j + 1), (i, j));
+            }
+        }
+    }
+
+    let dir_of = |a: (i32, i32), b: (i32, i32)| -> i32 {
+        match (b.0 - a.0, b.1 - a.1) {
+            (1, 0) => 0,
+            (0, 1) => 1,
+            (-1, 0) => 2,
+            _ => 3,
+        }
+    };
+
+    // Walk every boundary edge exactly once. Each step removes the edge it
+    // used, otherwise the same outline gets traced again from the next vertex
+    // on it and the board ends up with hundreds of duplicate rings.
+    let mut rings: Vec<Vec<(i32, i32)>> = Vec::new();
+    let mut starts: Vec<(i32, i32)> = next.keys().copied().collect();
+    starts.sort();
+    for start in starts {
+        loop {
+            let Some(out) = next.get_mut(&start).and_then(|v| if v.is_empty() { None } else { Some(v.remove(0)) }) else {
+                break;
+            };
+            let mut ring: Vec<(i32, i32)> = vec![start];
+            let mut cur = start;
+            let mut step = out;
+            let mut closed = false;
+            loop {
+                ring.push(step);
+                if step == start {
+                    closed = true;
+                    break;
+                }
+                let d = dir_of(cur, step);
+                let mut chosen = None;
+                for k in [1, 0, 3, 2] {
+                    let want = (d + k) % 4;
+                    if let Some(v) = next.get_mut(&step) {
+                        if let Some(pos) = v.iter().position(|c| dir_of(step, *c) == want) {
+                            chosen = Some(v.remove(pos));
+                            break;
+                        }
+                    }
+                }
+                match chosen {
+                    Some(n) => {
+                        cur = step;
+                        step = n;
+                    }
+                    None => break,
+                }
+            }
+            if closed && ring.len() >= 4 {
+                rings.push(ring);
+            }
+        }
+    }
+
+    // drop repeated vertices and collinear runs
+    let mut out = Vec::new();
+    for r in rings {
+        let mut pts: Vec<(i32, i32)> = Vec::new();
+        for p in r {
+            if pts.last() == Some(&p) {
+                continue;
+            }
+            pts.push(p);
+        }
+        let mut simp: Vec<(i32, i32)> = Vec::new();
+        let n = pts.len();
+        for i in 0..n {
+            let a = pts[(i + n - 1) % n];
+            let b = pts[i];
+            let c = pts[(i + 1) % n];
+            let cross = (b.0 - a.0) * (c.1 - b.1) - (b.1 - a.1) * (c.0 - b.0);
+            if cross != 0 {
+                simp.push(b);
+            }
+        }
+        if simp.len() >= 3 {
+            out.push(simp.into_iter().map(|(x, y)| (x as f64 * CELL, y as f64 * CELL)).collect());
+        }
+    }
+    out
+}
+
+/// Grid cells that belong to the poured net's pads, used as flood seeds.
+fn seed_cells(b: &PlacedBoard, p: &Pour, nx: usize, ny: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    for pad in crate::zone::poured_pads(b, p) {
+        for (x0, y0, x1, y1) in crate::zone::thermal_spokes(pad, p) {
+            let i0 = (x0 / CELL).floor().max(0.0) as usize;
+            let i1 = ((x1 / CELL).ceil() as usize).min(nx.saturating_sub(1));
+            let j0 = (y0 / CELL).floor().max(0.0) as usize;
+            let j1 = ((y1 / CELL).ceil() as usize).min(ny.saturating_sub(1));
+            for j in j0..=j1 {
+                for i in i0..=i1 {
+                    out.push(j * nx + i);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Keep only copper reachable from a seed, walking 4-connected.
+fn prune(grid: &mut [u8], nx: usize, ny: usize, seeds: &[usize]) {
+    let mut seen = vec![false; nx * ny];
+    let mut stack: Vec<usize> = Vec::new();
+    for &k in seeds {
+        if grid[k] != 0 && !seen[k] {
+            seen[k] = true;
+            stack.push(k);
+        }
+    }
+    while let Some(k) = stack.pop() {
+        let (i, j) = (k % nx, k / nx);
+        for (di, dj) in [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)] {
+            let (a, b) = (i as i32 + di, j as i32 + dj);
+            if a < 0 || b < 0 || a >= nx as i32 || b >= ny as i32 {
+                continue;
+            }
+            let kk = b as usize * nx + a as usize;
+            if grid[kk] != 0 && !seen[kk] {
+                seen[kk] = true;
+                stack.push(kk);
+            }
+        }
+    }
+    for k in 0..nx * ny {
+        if grid[k] != 0 && !seen[k] {
+            grid[k] = 0;
+        }
+    }
+}
+
+/// Delete copper that is only one cell thick. A 0.2 mm ribbon is under the
+/// zone's 0.25 mm min_thickness and DRC reports it as a sliver; the plane does
+/// not need those threads, and whatever hung off them alone goes in `prune`.
+fn solid_at(grid: &[u8], nx: usize, ny: usize, i: i32, j: i32) -> bool {
+    i >= 0 && j >= 0 && (i as usize) < nx && (j as usize) < ny && grid[j as usize * nx + i as usize] != 0
+}
+
+fn strip_slivers(grid: &mut [u8], nx: usize, ny: usize) {
+    macro_rules! solid {
+        ($i:expr, $j:expr) => {
+            solid_at(grid, nx, ny, $i, $j)
+        };
+    }
+    // Two passes: a straight ribbon, then the staircase-diagonal ribbon that
+    // survives the first test. A cell whose 3x3 neighbourhood holds four or
+    // fewer copper cells is a throat, not area.
+    for _ in 0..3 {
+        let mut kill = vec![false; nx * ny];
+        for j in 0..ny as i32 {
+            for i in 0..nx as i32 {
+                if !solid!(i, j) {
+                    continue;
+                }
+                let vert = !solid!(i, j - 1) && !solid!(i, j + 1);
+                let horz = !solid!(i - 1, j) && !solid!(i + 1, j);
+                let mut around = 0;
+                for dj in -1..=1 {
+                    for di in -1..=1 {
+                        if solid!(i + di, j + dj) {
+                            around += 1;
+                        }
+                    }
+                }
+                if vert || horz || around <= 5 {
+                    kill[j as usize * nx + i as usize] = true;
+                }
+            }
+        }
+        let mut n = 0;
+        for (k, v) in kill.iter().enumerate() {
+            if *v {
+                grid[k] = 0;
+                n += 1;
+            }
+        }
+        if n == 0 {
+            break;
+        }
+    }
+}

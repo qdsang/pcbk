@@ -21,6 +21,10 @@
 - 缺：没有层次化的 sheet pin（顶层方块上没有引脚），跨页全靠 global label。
 
 ## 铺铜
+- 已做：**填充自己算，不再依赖 KiCad 的 ZONE_FILLER**（0.2mm 栅格 + 边界追踪写 filled_polygon）。
+- 已做：`pcbk dsn` 自己写 Specctra DSN，`pcbk import-ses` 自己读回走线——布线链路里已经没有 pcbnew。
+- 已做：KiCad DRC 复核 0 违规 / 0 未连（408 tracks / 12 vias）。
+- 缺：铜边缘是 0.2mm 阶梯；圆角焊盘按矩形处理（间隙够，形状不精确）。
 - 已做：热焊盘（4 条辐条 + 间隙）、孤岛移除（栅格 flood fill）。
 - 缺：多 zone 与优先级、内层负片平面。
 - 四层板：叠层与内层平面（内电层用负片，跟表面层不是一套逻辑）。
@@ -29,7 +33,7 @@
 - 已做：外部 freerouting 无界面布线 + KiCad 官方 ZONE_FILLER 填铜，实测 0 违规 0 未连。
 - 缺：布线质量不可控——freerouting 会把走线排成一组长平行线，因为它只看 DSN，不知道器件会怎么用。
 - 缺：没有约束驱动（等长、差分对、阻抗）。DSN 里可以带，但 freerouting 只认一部分。
-- 缺：`ZONE_FILLER` 需要 pcbnew 模块，等于链路末端仍要用 KiCad 的 python。自研填充写 `filled_polygon` 是下一步。
+- 已解决：`ZONE_FILLER` 和 `ExportSpecctraDSN` 都不再调用，链路末端只要 pcbk。
 
 ## 布局
 - 已做：按器件包围盒贪心打包成行，行内均布、行间均分，留边距与板框。

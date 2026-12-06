@@ -64,6 +64,8 @@ pub struct Track {
     pub y2: f64,
     pub width: f64,
     pub back: bool,
+    /// index into `nets`; the pour must not clear its own net's tracks.
+    pub net: usize,
 }
 
 /// A plated through via.
@@ -73,6 +75,7 @@ pub struct Via {
     pub y: f64,
     pub size: f64,
     pub drill: f64,
+    pub net: usize,
 }
 
 pub struct PlacedBoard {
@@ -288,7 +291,7 @@ pub fn to_kicad_pcb_with(b: &PlacedBoard, mask_clearance: f64) -> String {
         if poly.len() >= 3 {
             let layer = if pour.top { "F.Cu" } else { "B.Cu" };
             o.push_str(&format!(
-                "  (zone\n    (net {}) (net_name \"{}\")\n    (layer \"{}\")\n    (hatch edge 0.5)\n    (connect_pads (clearance {}))\n    (min_thickness 0.25)\n    (fill yes (thermal_gap {}) (thermal_bridge_width {}))\n    (polygon\n      (pts\n",
+                "  (zone\n    (net {}) (net_name \"{}\")\n    (layer \"{}\")\n    (hatch edge 0.5)\n    (connect_pads (clearance {}))\n    (min_thickness 0.25)\n    (filled_areas_thickness no)\n    (fill yes (thermal_gap {}) (thermal_bridge_width {}))\n    (polygon\n      (pts\n",
                 pour.net_index,
                 pour.net,
                 layer,
@@ -299,8 +302,39 @@ pub fn to_kicad_pcb_with(b: &PlacedBoard, mask_clearance: f64) -> String {
             for (x, y) in &poly {
                 o.push_str(&format!("        (xy {} {})\n", fmt_num(*x), fmt_num(*y)));
             }
-            o.push_str("      )\n    )\n  )\n");
+            o.push_str("      )\n    )\n");
+
+            // Copper, computed here instead of by KiCad's ZONE_FILLER. Written
+            // as one polygon per merged run; KiCad draws them as stored and
+            // does not refill on load.
+            let back = !pour.top && pour.bottom;
+            let layer_name = if back { "B.Cu" } else { "F.Cu" };
+            for ring in crate::fill::fill(b, pour, back) {
+                o.push_str(&format!("    (filled_polygon\n      (layer \"{}\")\n      (pts\n", layer_name));
+                for (x, y) in ring {
+                    o.push_str(&format!("        (xy {} {})\n", fmt_num(x), fmt_num(y)));
+                }
+                o.push_str("      )\n    )\n");
+            }
+            o.push_str("  )\n");
         }
+    }
+
+    // routed copper
+    for t in &b.tracks {
+        o.push_str(&format!(
+            "  (segment (start {} {}) (end {} {}) (width {}) (layer \"{}\") (net {}) (uuid \"00000000-0000-0000-0000-{:012x}\"))\n",
+            fmt_num(t.x1), fmt_num(t.y1), fmt_num(t.x2), fmt_num(t.y2),
+            fmt_num(t.width), if t.back { "B.Cu" } else { "F.Cu" }, t.net,
+            hash_uuid(t.x1, t.y1, t.x2)
+        ));
+    }
+    for v in &b.vias {
+        o.push_str(&format!(
+            "  (via (at {} {}) (size {}) (drill {}) (layers \"F.Cu\" \"B.Cu\") (net {}) (uuid \"00000000-0000-0000-0000-{:012x}\"))\n",
+            fmt_num(v.x), fmt_num(v.y), fmt_num(v.size), fmt_num(v.drill), v.net,
+            hash_uuid(v.x, v.y, 7.0)
+        ));
     }
 
     o.push_str(")\n");
@@ -492,6 +526,7 @@ pub fn parse_board(src: &str) -> Result<PlacedBoard, String> {
             x1, y1, x2, y2,
             width: t.child("width").and_then(|w| w.arg_f64(1)).unwrap_or(0.25),
             back: t.child("layer").and_then(|l| l.arg_str(1)) == Some("B.Cu"),
+            net: t.child("net").and_then(|n| n.arg_f64(1)).unwrap_or(0.0) as usize,
         });
     }
     let mut vias = Vec::new();
@@ -502,6 +537,7 @@ pub fn parse_board(src: &str) -> Result<PlacedBoard, String> {
             x, y,
             size: v.child("size").and_then(|s| s.arg_f64(1)).unwrap_or(0.6),
             drill: v.child("drill").and_then(|s| s.arg_f64(1)).unwrap_or(0.3),
+            net: v.child("net").and_then(|n| n.arg_f64(1)).unwrap_or(0.0) as usize,
         });
     }
 
@@ -596,4 +632,18 @@ fn parse_zone(root: &crate::sexpr::Sexp, nets: &[String]) -> Option<crate::zone:
         thermal_gap,
         thermal_width,
     })
+}
+
+/// Deterministic uuid tail, so re-running a build produces byte-identical
+/// output. Board files need uuids but nothing reads them.
+fn hash_uuid(a: f64, b: f64, c: f64) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for v in [a, b, c] {
+        let bits = (v * 1e6).round() as i64 as u64;
+        for shift in [0u32, 16, 32, 48] {
+            h ^= (bits >> shift) & 0xffff;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    }
+    h
 }
