@@ -7,12 +7,15 @@
 //! solves the narrow version:
 //!
 //! * one zone per side, covering the whole board inset by a margin
-//! * holes for every pad that is **not** on the poured net, grown by clearance
-//! * pads on the poured net are connected solid (no thermal relief)
+//! * holes for every pad grown by clearance, poured-net pads included
+//! * pads on the poured net reconnect through four thermal spokes
+//! * copper that ends up connected to nothing is found by flood fill and cut
+//!   back out
 //!
-//! Solid connection is a real, legal choice: it is better electrically (lower
-//! inductance) and slightly harder to hand-solder. Thermal spokes are a later
-//! problem, and pretending to do them badly would be worse than not doing them.
+//! Thermal relief exists because a solid-connected ground pad on a plane sinks
+//! heat from the iron fast enough that hand soldering a 0603 becomes a fight.
+//! Four spokes keep the electrical path short and still leave the iron time to
+//! work.
 
 use crate::board::PlacedBoard;
 
@@ -30,6 +33,10 @@ pub struct Pour {
     pub clearance: f64,
     /// Gap between copper and the board edge.
     pub edge_clearance: f64,
+    /// Gap between a poured-net pad and the surrounding copper.
+    pub thermal_gap: f64,
+    /// Width of each of the four spokes joining a pad to the plane.
+    pub thermal_width: f64,
 }
 
 impl Default for Pour {
@@ -41,6 +48,8 @@ impl Default for Pour {
             bottom: false,
             clearance: 0.3,
             edge_clearance: 0.5,
+            thermal_gap: 0.3,
+            thermal_width: 0.4,
         }
     }
 }
@@ -121,4 +130,147 @@ pub fn area(poly: &Poly) -> f64 {
         a += x0 * y1 - x1 * y0;
     }
     (a / 2.0).abs()
+}
+/// Spokes that join a poured-net pad to the plane. Returned as axis-aligned
+/// rectangles in board coordinates: the horizontal pair plus the vertical pair,
+/// each long enough to reach past the clearance ring on both sides.
+pub fn thermal_spokes(pad: &crate::board::AbsPad, p: &Pour) -> Vec<(f64, f64, f64, f64)> {
+    let (hw, hh) = (pad.w / 2.0, pad.h / 2.0);
+    let reach_x = hw + p.clearance + p.thermal_gap.min(p.clearance);
+    let reach_y = hh + p.clearance + p.thermal_gap.min(p.clearance);
+    let w = p.thermal_width / 2.0;
+    vec![
+        // horizontal: spans the pad and pokes out both sides
+        (pad.x - reach_x, pad.y - w, pad.x + reach_x, pad.y + w),
+        // vertical
+        (pad.x - w, pad.y - reach_y, pad.x + w, pad.y + reach_y),
+    ]
+}
+
+/// Pads that sit on the poured net — these are the ones that get spokes.
+pub fn poured_pads<'a>(b: &'a PlacedBoard, p: &Pour) -> Vec<&'a crate::board::AbsPad> {
+    let mut out = Vec::new();
+    for fp in &b.footprints {
+        for pad in &fp.pads {
+            if pad.net == p.net_index {
+                out.push(pad);
+            }
+        }
+    }
+    out
+}
+
+/// Copper left stranded by the clearance holes.
+///
+/// Flood fill on a 0.25 mm grid from every poured-net pad: whatever copper the
+/// fill never reaches is attached to nothing and gets cut away. Returns merged
+/// row runs as rectangles, which is exact enough for copper — a stranded
+/// sliver only has to disappear, it does not have to be pretty.
+pub fn islands(b: &PlacedBoard, p: &Pour) -> Vec<(f64, f64, f64, f64)> {
+    const CELL: f64 = 0.25;
+    let poly = outline(b, p);
+    if poly.len() < 3 {
+        return Vec::new();
+    }
+    let (w, h) = (b.board.width, b.board.height);
+    let nx = (w / CELL).ceil() as usize;
+    let ny = (h / CELL).ceil() as usize;
+
+    // 0 = outside copper, 1 = copper, 2 = visited
+    let mut grid = vec![0u8; nx * ny];
+    let holes: Vec<(f64, f64, f64, f64)> = b
+        .footprints
+        .iter()
+        .flat_map(|fp| fp.pads.iter())
+        .map(|pad| {
+            let g = p.clearance.max(p.thermal_gap);
+            (pad.x - pad.w / 2.0 - g, pad.y - pad.h / 2.0 - g,
+             pad.x + pad.w / 2.0 + g, pad.y + pad.h / 2.0 + g)
+        })
+        .collect();
+
+    for j in 0..ny {
+        let y = (j as f64 + 0.5) * CELL;
+        for i in 0..nx {
+            let x = (i as f64 + 0.5) * CELL;
+            if !point_in_poly(&poly, x, y) {
+                continue;
+            }
+            if holes.iter().any(|&(x0, y0, x1, y1)| x >= x0 && x <= x1 && y >= y0 && y <= y1) {
+                continue;
+            }
+            grid[j * nx + i] = 1;
+        }
+    }
+
+    // seeds: the pads that own the pour, plus their spokes
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    for pad in poured_pads(b, p) {
+        for (x0, y0, x1, y1) in thermal_spokes(pad, p) {
+            let i0 = ((x0 / CELL).floor().max(0.0)) as usize;
+            let i1 = ((x1 / CELL).ceil() as usize).min(nx - 1);
+            let j0 = ((y0 / CELL).floor().max(0.0)) as usize;
+            let j1 = ((y1 / CELL).ceil() as usize).min(ny - 1);
+            for j in j0..=j1 {
+                for i in i0..=i1 {
+                    if grid[j * nx + i] == 1 {
+                        grid[j * nx + i] = 2;
+                        stack.push((i, j));
+                    }
+                }
+            }
+        }
+    }
+
+    while let Some((i, j)) = stack.pop() {
+        for (di, dj) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)] {
+            let (ni, nj) = (i as i32 + di, j as i32 + dj);
+            if ni < 0 || nj < 0 || ni >= nx as i32 || nj >= ny as i32 {
+                continue;
+            }
+            let k = nj as usize * nx + ni as usize;
+            if grid[k] == 1 {
+                grid[k] = 2;
+                stack.push((ni as usize, nj as usize));
+            }
+        }
+    }
+
+    // merge each row's stranded runs into one rectangle
+    let mut out = Vec::new();
+    for j in 0..ny {
+        let mut i = 0;
+        while i < nx {
+            if grid[j * nx + i] != 1 {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < nx && grid[j * nx + i] == 1 {
+                i += 1;
+            }
+            out.push((
+                start as f64 * CELL,
+                j as f64 * CELL,
+                i as f64 * CELL,
+                (j + 1) as f64 * CELL,
+            ));
+        }
+    }
+    out
+}
+
+fn point_in_poly(poly: &Poly, x: f64, y: f64) -> bool {
+    let mut inside = false;
+    let n = poly.len();
+    let mut j = n - 1;
+    for i in 0..n {
+        let (xi, yi) = poly[i];
+        let (xj, yj) = poly[j];
+        if (yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
 }

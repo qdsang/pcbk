@@ -198,8 +198,12 @@ pairs = t.count("G37*")
 neg = t.split("%LPC*%")[1].split("%LPD*%")[0] if "%LPC*%" in t else ""
 holes = neg.count("D03*")
 restored = "%LPC*%" in t and "%LPD*%" in t.split("%LPC*%")[1]
-ok = regions == 1 and pairs == 1 and 0 < holes < 24 and restored
-print(f"  copper   1 region, {holes} cutouts, polarity restored  {'ok' if ok else 'WRONG'}")
+# for the pour 7 parts / 24 pads, 7 of them on GND: every pad is cleared out
+# (that gap *is* the thermal relief), then 24 pads + 2 spokes each on 7 pads
+after = t.split("%LPC*%")[1].split("%LPD*%")[1]
+spokes = after.count("D03*") - 24
+ok = regions == 1 and pairs == 1 and holes == 24 and spokes == 14 and restored
+print(f"  copper   1 region, {holes} cutouts, {spokes} thermal spokes  {'ok' if ok else 'WRONG'}")
 sys.exit(0 if ok else 1)
 PY
 [ $? -eq 0 ] || fail=1
@@ -232,6 +236,32 @@ c = Counter(v["type"] for s in d["sheets"] for v in s["violations"])
 # Anything else (off-grid endpoints, unknown symbols, duplicate refs) is our bug.
 print(f"  erc       {sum(c.values())} findings: {dict(c)}")
 sys.exit(1 if any(k != "pin_not_connected" for k in c) else 0)
+PY
+[ $? -eq 0 ] || fail=1
+
+# wires: a two-pin net drawn as wire must still carry its name, otherwise KiCad
+# names the net after a pin and the netlist stops matching
+python3 - "$OUT/demo.kicad_sch" <<'PY'
+import sys
+t = open(sys.argv[1]).read()
+wires = t.count("(wire ")
+print(f"  wires     {wires} segments")
+sys.exit(0 if wires > 0 else 1)
+PY
+[ $? -eq 0 ] || fail=1
+
+echo "  --- multi-page ---"
+$BIN sch examples/demo.nl -o "$OUT/hier/demo.kicad_sch" --pages 4 | sed 's/^/  /'
+kicad-cli sch export netlist --output "$OUT/hier/hier.net" "$OUT/hier/demo.kicad_sch" >/dev/null 2>&1
+python3 scripts/compare_netlists.py examples/demo.nl "$OUT/hier/hier.net" || fail=1
+python3 - "$OUT/hier/demo_p1.kicad_sch" <<'PY'
+import sys
+t = open(sys.argv[1]).read()
+# nets that leave their page must be global labels, or the two halves stay apart
+glob = t.count("(global_label ")
+loc = t.count("(label ")
+print(f"  labels    {glob} global + {loc} local")
+sys.exit(0 if glob > 0 else 1)
 PY
 [ $? -eq 0 ] || fail=1
 

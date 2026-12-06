@@ -657,6 +657,36 @@ fn cmd_sch(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // `--pages N` turns the drawing into a hierarchy: N parts per page, each
+    // page its own file, the file given by -o becomes the top sheet.
+    let pages: Option<usize> = arg_value(args, "--pages").and_then(|v| v.parse().ok());
+    if let Some(n) = pages {
+        let stem = std::path::Path::new(&out)
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "sheet".into());
+        let dir = std::path::Path::new(&out).parent().map(|p| p.to_path_buf()).unwrap_or_default();
+        let h = schematic::to_hierarchy(&nl, n, &stem);
+        if let Err(e) = fs::write(&out, &h.top) {
+            eprintln!("sch: cannot write {}: {}", out, e);
+            return ExitCode::FAILURE;
+        }
+        for (i, page) in h.pages.iter().enumerate() {
+            let p = dir.join(format!("{stem}_p{}.kicad_sch", i + 1));
+            if let Err(e) = fs::write(&p, page) {
+                eprintln!("sch: cannot write {}: {}", p.display(), e);
+                return ExitCode::FAILURE;
+            }
+        }
+        println!(
+            "sch: {} parts / {} nets -> {} pages under {}",
+            nl.parts.len(),
+            nl.nets.len(),
+            h.pages.len(),
+            out
+        );
+        return ExitCode::SUCCESS;
+    }
     let text = schematic::to_kicad_sch(&nl);
     if let Err(e) = fs::write(&out, &text) {
         eprintln!("sch: cannot write {}: {}", out, e);

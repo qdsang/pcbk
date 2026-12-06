@@ -371,7 +371,7 @@ pub fn format_report(r: &DrcReport) -> String {
 }
 /// Does the segment `a -> b` touch the axis-aligned box? Liang–Barsky clipping:
 /// a segment misses the box only when it is fully outside one of its four slabs.
-fn seg_hits_rect(a: (f64, f64), b: (f64, f64), r: (f64, f64, f64, f64)) -> bool {
+pub(crate) fn seg_hits_rect(a: (f64, f64), b: (f64, f64), r: (f64, f64, f64, f64)) -> bool {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let mut t0 = 0.0f64;
     let mut t1 = 1.0f64;

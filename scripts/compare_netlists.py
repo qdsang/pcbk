@@ -34,8 +34,9 @@ def parse_kicad(path):
     # one block per net: (net (code "1") (name "/GND") ... (node (ref "R1") (pin "2") ...))
     for m in re.finditer(r'\(net \(code "\d+"\) \(name "([^"]+)"\)(.*?)(?=\n    \(net |\Z)', body, re.S):
         name = m.group(1)
-        if name.startswith("/"):
-            name = name[1:]
+        # KiCad prefixes every net with its sheet path: "/GND" on a flat sheet,
+        # "P1/GND" inside a hierarchical one. Neither prefix is part of the name.
+        name = re.sub(r"^(/[^/]*)+/", "", name).lstrip("/")
         pins = set(re.findall(r'\(node \(ref "([^"]+)"\) \(pin "([^"]+)"\)', m.group(2)))
         nets[name] = pins
     return nets

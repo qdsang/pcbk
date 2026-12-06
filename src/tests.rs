@@ -402,13 +402,16 @@ fn gerber_carries_the_pour_as_region_plus_holes() {
     assert_eq!(cu.matches("G36*").count(), 1);
     assert_eq!(cu.matches("G37*").count(), 1);
     assert_eq!(cu.matches("%LPC*%").count(), 1);
-    // every negative flash is a clearance-grown cutout, then polarity returns
+    // every pad is cleared out, poured-net pads included: that gap is the
+    // thermal relief, not a mistake
     let after = cu.split("%LPC*%").nth(1).unwrap();
     let neg = after.split("%LPD*%").next().unwrap();
-    assert_eq!(neg.split("D03*").count() - 1, 8);
-    // pads must be re-drawn after the negatives, or the cutouts eat them
+    assert_eq!(neg.split("D03*").count() - 1, 10);
+    // pads must be re-drawn after the negatives, or the cutouts eat them;
+    // the two GND pads also get one horizontal and one vertical spoke each
     let redrawn = after.split("%LPD*%").nth(1).unwrap();
-    assert_eq!(redrawn.split("D03*").count() - 1, 10, "all 10 pads re-emitted");
+    assert_eq!(redrawn.split("D03*").count() - 1, 14, "10 pads + 4 spokes");
+    assert_eq!(redrawn.split("D03*").count() - 1 - 10, 4, "two spokes per ground pad");
 }
 
 #[test]
@@ -436,9 +439,13 @@ fn pour_is_absent_when_not_requested() {
 fn schematic_emits_one_label_per_connected_pin() {
     let nl = model::parse_netlist("board 40 30\npart R1 1k 0603\npart C1 100n 0603\nnet A R1.1 C1.1\nnet GND R1.2 C1.2\n").unwrap();
     let sch = crate::schematic::to_kicad_sch(&nl);
-    assert_eq!(sch.matches("(label ").count(), 4);
-    assert!(sch.contains("\"A\""));
-    assert!(sch.contains("\"GND\""));
+    // both nets are two-pin, so each is wired and keeps exactly one label to
+    // carry the name; a label per pin would be four
+    let labels = sch.matches("(label ").count() + sch.matches("(global_label ").count();
+    assert_eq!(labels, 2);
+    assert!(sch.contains("(label \"A\""));
+    assert!(sch.contains("(label \"GND\""));
+    assert!(sch.contains("(wire "));
     // an R and a C do not share a symbol: each kind draws its own shape
     assert_eq!(sch.matches("(symbol \"pcbk:R\"").count(), 1, "resistor drawn once");
     assert_eq!(sch.matches("(symbol \"pcbk:C\"").count(), 1, "capacitor drawn once");
@@ -534,4 +541,160 @@ fn labels_avoid_pin_numbers_on_both_sides() {
     let right = blocks.iter().find(|b| b.starts_with("\"B\"")).unwrap();
     assert!(left[..120].contains("right bottom"), "left pin label runs leftwards: {}", &left[..120]);
     assert!(right[..120].contains("left bottom"), "right pin label runs rightwards");
+}
+
+/// A pour dies if it leaves copper plugged into nothing: an unconnected island
+/// is an antenna, not a ground plane. Build a box of foreign pads so that a
+/// patch of copper in the middle is sealed off, and check the flood fill finds
+/// it while the connected copper survives.
+#[test]
+fn pour_finds_sealed_copper_and_removes_it() {
+    use crate::board::{AbsPad, PlacedBoard, PlacedFp};
+    use crate::footprint::PadShape;
+    use crate::model::BoardSpec;
+
+    let pad = |x: f64, y: f64, net: usize| AbsPad {
+        number: "1".into(),
+        x,
+        y,
+        w: 3.0,
+        h: 3.0,
+        shape: PadShape::Rect,
+        drill: None,
+        net,
+    };
+    // eight pads ringing the centre at (20, 20); with 0.3 clearance the ring
+    // seals the 2x2 patch inside
+    let mut pads = Vec::new();
+    for (dx, dy) in [(0.0, -3.2), (0.0, 3.2), (-3.2, 0.0), (3.2, 0.0)] {
+        pads.push(pad(20.0 + dx, 20.0 + dy, 1));
+    }
+    let board = PlacedBoard {
+        board: BoardSpec { width: 40.0, height: 30.0, thickness: 1.6, corner_r: 0.0 },
+        nets: vec![String::new(), "SIG".into(), "GND".into()],
+        footprints: vec![
+            PlacedFp {
+                reference: "R1".into(),
+                value: "1k".into(),
+                lib_name: "R_0603".into(),
+                x: 20.0,
+                y: 20.0,
+                rot: 0.0,
+                layer: crate::footprint::Layer::Front,
+                pads,
+            },
+            PlacedFp {
+                reference: "R2".into(),
+                value: "1k".into(),
+                lib_name: "R_0603".into(),
+                x: 6.0,
+                y: 6.0,
+                rot: 0.0,
+                layer: crate::footprint::Layer::Front,
+                pads: vec![pad(6.0, 6.0, 2)],
+            },
+        ],
+        pour: Some(crate::zone::Pour { net_index: 2, ..Default::default() }),
+    };
+
+    let islands = crate::zone::islands(&board, board.pour.as_ref().unwrap());
+    assert!(!islands.is_empty(), "copper sealed inside the ring must be detected");
+    let total: f64 = islands.iter().map(|(x0, y0, x1, y1)| (x1 - x0) * (y1 - y0)).sum();
+    assert!(total < 20.0, "only the enclosed patch goes, got {total} mm2");
+    // and nothing near the edge, which is all connected through the outer copper
+    assert!(islands.iter().all(|(x0, y0, _, _)| *x0 > 14.0 && *y0 > 14.0), "no island at the board edge");
+}
+
+#[test]
+fn thermal_spokes_reach_past_the_clearance_ring() {
+    use crate::board::AbsPad;
+    use crate::footprint::PadShape;
+    let p = crate::zone::Pour::default();
+    let pad = AbsPad {
+        number: "1".into(),
+        x: 10.0,
+        y: 10.0,
+        w: 0.8,
+        h: 0.95,
+        shape: PadShape::Rect,
+        drill: None,
+        net: 1,
+    };
+    let spokes = crate::zone::thermal_spokes(&pad, &p);
+    assert_eq!(spokes.len(), 2, "one horizontal bar, one vertical");
+    let (x0, _, x1, _) = spokes[0];
+    // must clear pad half-width 0.4 plus the 0.3 gap, or the spoke stops short
+    assert!(x1 - pad.x > 0.4 + 0.3 - 1e-9, "horizontal spoke too short");
+    assert!(pad.x - x0 > 0.4 + 0.3 - 1e-9);
+    // narrow bar: 0.4 wide, so it leaves copper either side of the pad
+    let (_, y0, _, y1) = spokes[0];
+    assert!(((y1 - y0) - p.thermal_width).abs() < 1e-9);
+}
+
+/// A wire that is not axis-aligned reads like a mistake, and KiCad has no
+/// notion of a diagonal being intentional.
+#[test]
+fn two_pin_nets_are_wired_with_orthogonal_segments() {
+    let nl = model::parse_netlist(
+        "board 40 30\npart R1 10k 0603\npart R2 10k 0603\nnet A R1.1 R2.1\n",
+    )
+    .unwrap();
+    let sch = crate::schematic::to_kicad_sch(&nl);
+    assert!(sch.contains("(wire "), "adjacent parts on one net should be wired");
+    for seg in sch.split("(wire (pts ").skip(1) {
+        let pts = seg.split("))").next().unwrap();
+        let nums: Vec<f64> = pts
+            .split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
+            .filter_map(|t| t.parse().ok())
+            .collect();
+        assert_eq!(nums.len(), 4, "two points per segment: {pts}");
+        let (ax, ay, bx, by) = (nums[0], nums[1], nums[2], nums[3]);
+        assert!(ax == bx || ay == by, "diagonal wire {ax},{ay} -> {bx},{by}");
+    }
+}
+
+/// Wiring the two pins removes the need for two labels, but not for the name:
+/// KiCad would otherwise call the net after a pin and the netlist would stop
+/// matching the input.
+#[test]
+fn a_wired_net_still_carries_its_name() {
+    let nl = model::parse_netlist(
+        "board 40 30\npart R1 10k 0603\npart R2 10k 0603\nnet MYNET R1.1 R2.1\n",
+    )
+    .unwrap();
+    let sch = crate::schematic::to_kicad_sch(&nl);
+    assert!(sch.contains("(wire "));
+    assert!(sch.contains("(label \"MYNET\""), "the net name has to survive the wire");
+}
+
+#[test]
+fn hierarchy_paginates_and_promotes_cross_page_nets() {
+    let src = "board 60 40\n\
+        part U1 MCU soic:8:p1.27:w6.0:l0.4\n\
+        part R1 10k 0603\npart R2 1k 0603\npart C1 100n 0603\n\
+        part C2 1u 0603\npart D1 LED 0603\npart J1 SWD hdr:2x3\n\
+        net GND U1.4 R1.2 R2.2 C1.2 C2.2 D1.2 J1.2\n\
+        net VCC U1.8 R1.1 R2.1 C1.1 C2.1 J1.1\n\
+        net SIG U1.1 D1.1\n";
+    let nl = model::parse_netlist(src).unwrap();
+    let h = crate::schematic::to_hierarchy(&nl, 3, "demo");
+    assert_eq!(h.pages.len(), 3, "7 parts at 3 per page is 3 pages");
+    assert!(h.top.contains("(sheet "));
+    assert_eq!(h.top.matches("(sheet (at").count(), 3);
+    assert!(h.top.contains("demo_p1.kicad_sch"));
+    assert!(h.top.contains("demo_p3.kicad_sch"));
+    // GND spans every page, so it must be promoted
+    assert!(h.pages[0].contains("(global_label \"GND\""));
+    assert!(h.pages[1].contains("(global_label \"GND\""));
+}
+
+#[test]
+fn a_page_never_repeats_a_footprint_of_its_own() {
+    // 9 parts across 3 pages: every part appears exactly once overall
+    let src: String = (0..9).map(|i| format!("part R{i} 10k 0603\n")).collect();
+    let nl = model::parse_netlist(&format!("board 100 80\n{src}")).unwrap();
+    let h = crate::schematic::to_hierarchy(&nl, 4, "p");
+    assert_eq!(h.pages.len(), 3);
+    let total: usize = h.pages.iter().map(|p| p.matches("(lib_id \"").count()).sum();
+    assert_eq!(total, 9);
 }

@@ -233,15 +233,27 @@ pub fn render_with(pcb: &PlacedBoard, layer: Layer, opts: &Opts) -> String {
                 next_code += 1;
             }
         }
-        // a pour needs its clearance-grown cutouts defined up front
+        // a pour needs every clearance ring defined up front, poured-net pads
+        // included (they get the narrower thermal gap), plus the spoke bars
         if pour_on(pcb, layer) {
             if let Some(pour) = &pcb.pour {
-                for p in pads.iter().filter(|p| p.net != pour.net_index) {
-                    let a = pad_aperture(p, pour.clearance);
+                for p in &pads {
+                    let g = if p.net == pour.net_index { pour.thermal_gap } else { pour.clearance };
+                    let a = pad_aperture(p, g);
                     let k = a.key();
                     if !apertures.contains_key(&k) {
                         apertures.insert(k, (next_code, a));
                         next_code += 1;
+                    }
+                }
+                for p in pads.iter().filter(|p| p.net == pour.net_index) {
+                    for (x0, y0, x1, y1) in crate::zone::thermal_spokes(p, pour) {
+                        let a = Aperture::Rect(x1 - x0, y1 - y0);
+                        let k = a.key();
+                        if !apertures.contains_key(&k) {
+                            apertures.insert(k, (next_code, a));
+                            next_code += 1;
+                        }
                     }
                 }
             }
@@ -279,17 +291,45 @@ pub fn render_with(pcb: &PlacedBoard, layer: Layer, opts: &Opts) -> String {
                 }
                 s.push_str(&format!("X{}Y{}D01*\nG37*\n", gx(poly[0].0), gy(poly[0].1)));
 
-                let holes: Vec<_> = pads.iter().filter(|p| p.net != pour.net_index).collect();
-                if !holes.is_empty() {
-                    s.push_str("%LPC*%\n");
-                    for p in holes {
-                        let a = pad_aperture(p, pour.clearance);
+                // Cut every pad's ring — the poured net too, which is what
+                // creates the thermal gap.
+                s.push_str("%LPC*%\n");
+                for p in &pads {
+                    let g = if p.net == pour.net_index { pour.thermal_gap } else { pour.clearance };
+                    let a = pad_aperture(p, g);
+                    if let Some((code, _)) = apertures.get(&a.key()) {
+                        s.push_str(&format!("D{}*\nX{}Y{}D03*\n", code, gx(p.x), gy(p.y)));
+                    }
+                }
+
+                // Copper the flood fill never reached is attached to nothing.
+                let islands = crate::zone::islands(pcb, pour);
+                for (x0, y0, x1, y1) in &islands {
+                    s.push_str("G36*\n");
+                    s.push_str(&format!("X{}Y{}D02*\n", gx(*x0), gy(*y0)));
+                    s.push_str(&format!("X{}Y{}D01*\n", gx(*x1), gy(*y0)));
+                    s.push_str(&format!("X{}Y{}D01*\n", gx(*x1), gy(*y1)));
+                    s.push_str(&format!("X{}Y{}D01*\n", gx(*x0), gy(*y1)));
+                    s.push_str(&format!("X{}Y{}D01*\nG37*\n", gx(*x0), gy(*y0)));
+                }
+
+                // Spokes go back in positive mode so they survive into the
+                // final image; the pad flashes below land on top of them.
+                s.push_str("%LPD*%\n");
+                for p in pads.iter().filter(|p| p.net == pour.net_index) {
+                    for (x0, y0, x1, y1) in crate::zone::thermal_spokes(p, pour) {
+                        let a = Aperture::Rect(x1 - x0, y1 - y0);
                         if let Some((code, _)) = apertures.get(&a.key()) {
-                            s.push_str(&format!("D{}*\nX{}Y{}D03*\n", code, gx(p.x), gy(p.y)));
+                            s.push_str(&format!(
+                                "D{}*\nX{}Y{}D03*\n",
+                                code,
+                                gx((x0 + x1) / 2.0),
+                                gy((y0 + y1) / 2.0)
+                            ));
                         }
                     }
-                    s.push_str("%LPD*%\n");
                 }
+                let _ = islands.len();
             }
         }
     }

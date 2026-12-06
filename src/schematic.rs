@@ -144,6 +144,8 @@ pub struct Sym {
     pub pins: Vec<(f64, f64, usize)>,
     /// Half extent above/below the origin, used for spacing.
     pub half_h: f64,
+    /// Body half-extents; wires must not cross this.
+    pub body: (f64, f64),
     def: String,
 }
 
@@ -217,6 +219,7 @@ fn block_sym(n: usize, names: &[String]) -> Sym {
         name,
         pins,
         half_h: bottom.abs().max(top),
+        body: (BODY_W / 2.0, top.abs().max(bottom.abs())),
         def: s,
     }
 }
@@ -296,6 +299,7 @@ fn two_terminal_sym(kind: SymKind) -> Sym {
         name,
         pins: vec![(-TWO_PIN_REACH, 0.0, 0), (TWO_PIN_REACH, 0.0, 180)],
         half_h: 2.54,
+        body: (body.max(0.508), 1.27),
         def: s,
     }
 }
@@ -342,7 +346,11 @@ fn flow(parts: &[&Part], usable: f64) -> (Vec<(f64, f64)>, f64, f64) {
         } else {
             0.0
         };
-        let gap = (raw_gap / 1.27).floor() * 1.27;
+        // Cap the spread: on a nearly empty sheet even spreading pushes two
+        // parts to opposite corners, and then nothing can be wired because the
+        // run between them is a third of the page.
+        const MAX_GAP: f64 = 25.4;
+        let gap = (raw_gap.min(MAX_GAP) / 1.27).floor() * 1.27;
         let mut x = MARGIN;
         for &(i, w, _) in row {
             pos[i] = (x + w / 2.0, y + h / 2.0);
@@ -370,22 +378,167 @@ fn layout(parts: &[&Part]) -> (String, f64, f64, Vec<(f64, f64)>) {
     ("User".to_string(), right + MARGIN, bottom + MARGIN, pos)
 }
 
+/// The symbol a part instantiates, with the pin names that belong to it.
+fn sym_for(nl: &Netlist, part: &Part) -> Sym {
+    let n = part.spec.pads().len();
+    let names: Vec<String> = (1..=n)
+        .map(|i| {
+            nl.pin_names
+                .get(&(part.reference.clone(), i.to_string()))
+                .cloned()
+                .unwrap_or_default()
+        })
+        .collect();
+    make_sym(kind_of(part), n, &names)
+}
+
+/// Order parts so that connected ones land next to each other.
+///
+/// A plain netlist order puts the MCU top-left and everything it talks to
+/// scattered across the sheet, which makes any wire between them long enough to
+/// be unreadable. Breadth-first over the connectivity graph keeps each cluster
+/// together, starting from the most-connected part — that is the one a reader
+/// looks for first anyway.
+fn order_parts(nl: &Netlist) -> Vec<&Part> {
+    let n = nl.parts.len();
+    let mut index: BTreeMap<&str, usize> = BTreeMap::new();
+    for (i, p) in nl.parts.iter().enumerate() {
+        index.insert(p.reference.as_str(), i);
+    }
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for net in &nl.nets {
+        let ps: Vec<usize> = net
+            .pins
+            .iter()
+            .filter_map(|(r, _)| index.get(r.as_str()).copied())
+            .collect();
+        for i in 0..ps.len() {
+            for j in i + 1..ps.len() {
+                adj[ps[i]].push(ps[j]);
+                adj[ps[j]].push(ps[i]);
+            }
+        }
+    }
+    for a in &mut adj {
+        a.sort_unstable();
+        a.dedup();
+    }
+
+    let mut seen = vec![false; n];
+    let mut order: Vec<usize> = Vec::with_capacity(n);
+    while order.len() < n {
+        // most-connected unvisited part starts the next cluster
+        let start = (0..n)
+            .filter(|i| !seen[*i])
+            .max_by_key(|i| (adj[*i].len(), std::cmp::Reverse(*i)))
+            .unwrap();
+        let mut queue = std::collections::VecDeque::from([start]);
+        seen[start] = true;
+        while let Some(v) = queue.pop_front() {
+            order.push(v);
+            let mut next = adj[v].clone();
+            next.sort_by_key(|x| (std::cmp::Reverse(adj[*x].len()), *x));
+            for w in next {
+                if !seen[w] {
+                    seen[w] = true;
+                    queue.push_back(w);
+                }
+            }
+        }
+    }
+    order.into_iter().map(|i| &nl.parts[i]).collect()
+}
+
+/// Route a two-pin net with actual wire segments instead of two labels.
+///
+/// Only straight or one-bend paths are considered: anything more is schematic
+/// routing, and a wire that wanders around three components is worse to read
+/// than two labels. Returns the polyline when a path stays out of every symbol
+/// body and away from every other pin, `None` otherwise.
+fn route(
+    a: (f64, f64),
+    b: (f64, f64),
+    dir_a: f64,
+    dir_b: f64,
+    bodies: &[(f64, f64, f64, f64)],
+    other_pins: &[(f64, f64)],
+) -> Option<Vec<(f64, f64)>> {
+    const LEAD: f64 = 2.54;
+    // Always leave a pin along its own axis first: walking straight towards the
+    // body of the part you just left looks broken even when it connects.
+    let oa = (a.0 + dir_a * LEAD, a.1);
+    let ob = (b.0 + dir_b * LEAD, b.1);
+    // Every candidate is orthogonal: a diagonal wire on a schematic is not a
+    // stylistic choice, it is a sign the router gave up.
+    let mut candidates: Vec<Vec<(f64, f64)>> = vec![
+        vec![a, oa, (ob.0, oa.1), ob, b],
+        vec![a, oa, (oa.0, ob.1), ob, b],
+    ];
+    if (a.1 - b.1).abs() < 1e-9 {
+        candidates.insert(0, vec![a, oa, ob, b]);
+    }
+    // detours around a row of parts, in both directions
+    for k in [4.0, 6.0, 8.0, 11.0] {
+        let dy = 1.27 * k;
+        candidates.push(vec![a, oa, (oa.0, oa.1 + dy), (ob.0, ob.1 + dy), ob, b]);
+        candidates.push(vec![a, oa, (oa.0, oa.1 - dy), (ob.0, ob.1 - dy), ob, b]);
+    }
+    for path in candidates {
+        let mut ok = true;
+        for w in path.windows(2) {
+            if crate::drc::seg_hits_rect(w[0], w[1], (0.0, 0.0, 0.0, 0.0)) {
+                ok = false;
+                break;
+            }
+            for &r in bodies {
+                if crate::drc::seg_hits_rect(w[0], w[1], r) {
+                    ok = false;
+                    break;
+                }
+            }
+            if !ok {
+                break;
+            }
+            for &p in other_pins {
+                if crate::drc::seg_hits_rect(w[0], w[1], (p.0 - 0.3, p.1 - 0.3, p.0 + 0.3, p.1 + 0.3)) {
+                    ok = false;
+                    break;
+                }
+            }
+            if !ok {
+                break;
+            }
+        }
+        if ok {
+            return Some(path);
+        }
+    }
+    None
+}
+
 /// Emit the whole schematic as KiCad S-expression text.
-pub fn to_kicad_sch(nl: &Netlist) -> String {
-    // pin -> net name, from the netlist itself
+fn render_page(
+    nl: &Netlist,
+    parts: &[&Part],
+    global_nets: Option<&std::collections::BTreeSet<String>>,
+    with_wires: bool,
+    base: usize,
+) -> String {
+    // pin -> net name, restricted to the parts on this page
     let mut pin_net: BTreeMap<(String, String), String> = BTreeMap::new();
     for net in &nl.nets {
         for (r, p) in &net.pins {
-            pin_net.insert((r.clone(), p.clone()), net.name.clone());
+            if parts.iter().any(|x| &x.reference == r) {
+                pin_net.insert((r.clone(), p.clone()), net.name.clone());
+            }
         }
     }
 
-    let parts: Vec<&Part> = nl.parts.iter().collect();
-    let (paper, pw, ph, pos) = layout(&parts);
+    let (paper, pw, ph, pos) = layout(parts);
 
     // one symbol definition per (kind, pin count)
     let mut defs: Vec<Sym> = Vec::new();
-    for part in &parts {
+    for part in parts {
         let n = part.spec.pads().len();
         let k = kind_of(part);
         let names: Vec<String> = (1..=n)
@@ -398,7 +551,7 @@ pub fn to_kicad_sch(nl: &Netlist) -> String {
         defs.push(make_sym(k, n, &names));
     }
 
-    let root = uuid(0);
+    let root = uuid(base);
     let mut o = String::new();
     o.push_str("(kicad_sch (version 20231120) (generator eeschema)\n");
     o.push_str(&format!("  (uuid {root})\n"));
@@ -408,7 +561,7 @@ pub fn to_kicad_sch(nl: &Netlist) -> String {
         o.push_str(&format!("  (paper \"{paper}\")\n"));
     }
     let t = &nl.title;
-    if !(t.title.is_empty() && t.date.is_empty() && t.rev.is_empty() && t.company.is_empty()) {
+    if base == 0 && !(t.title.is_empty() && t.date.is_empty() && t.rev.is_empty() && t.company.is_empty()) {
         o.push_str("  (title_block\n");
         if !t.title.is_empty() {
             o.push_str(&format!("    (title \"{}\")\n", esc(&t.title)));
@@ -430,47 +583,123 @@ pub fn to_kicad_sch(nl: &Netlist) -> String {
     }
     o.push_str("  )\n");
 
-    let mut counter = 1usize;
+    // resolve every placed pin once: position on the sheet, net, orientation
+    struct Placed {
+        part: usize,
+        pin: usize,
+        at: (f64, f64),
+        ang: usize,
+        net: String,
+    }
+    let mut placed: Vec<Placed> = Vec::new();
+    let mut bodies: Vec<(f64, f64, f64, f64)> = Vec::new();
     for (idx, part) in parts.iter().enumerate() {
-        let n = part.spec.pads().len();
-        let k = kind_of(part);
-        let s = make_sym(
-            k,
-            n,
-            &(1..=n)
-                .map(|i| {
-                    nl.pin_names
-                        .get(&(part.reference.clone(), i.to_string()))
-                        .cloned()
-                        .unwrap_or_default()
-                })
-                .collect::<Vec<_>>(),
-        );
+        let s = sym_for(nl, part);
         let (x, y) = pos[idx];
-        o.push_str(&instance(part, &s, x, y, counter));
-        counter += 1;
-
-        // labels sit exactly on the pin endpoints; that is what makes the
-        // connection exist as far as KiCad is concerned
+        let (bw, bh) = s.body;
+        bodies.push((x - bw, y - bh, x + bw, y + bh));
         for (i, pad) in part.spec.pads().iter().enumerate() {
-            let pin_no = pad.number.to_string();
-            let Some(net) = pin_net.get(&(part.reference.clone(), pin_no.clone())) else {
+            let Some(net) = pin_net.get(&(part.reference.clone(), pad.number.to_string())) else {
                 continue;
             };
             let Some(&(px, py, ang)) = s.pins.get(i) else { continue };
-            // symbol space has y growing up, the sheet has y growing down
-            let lx = x + px;
-            let ly = y - py;
-            // left-side pins get the text running leftwards, otherwise the label
-            // sits on top of the pin number
-            let justify = if ang == 0 { "right bottom" } else { "left bottom" };
+            placed.push(Placed {
+                part: idx,
+                pin: i,
+                at: (x + px, y - py),
+                ang,
+                net: net.clone(),
+            });
+        }
+    }
+
+    // A net with exactly two pins is drawn as wire when a path exists; anything
+    // wider stays on labels, because choosing which of five pins to string
+    // together is a design decision, not a layout one.
+    let mut by_net: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (i, p) in placed.iter().enumerate() {
+        by_net.entry(p.net.as_str()).or_default().push(i);
+    }
+    let mut wires: Vec<Vec<(f64, f64)>> = Vec::new();
+    let mut labelled: Vec<usize> = Vec::new();
+    for (_, idxs) in &by_net {
+        if idxs.len() == 2 {
+            let (a, b) = (placed[idxs[0]].at, placed[idxs[1]].at);
+            // Across half a sheet a wire is unreadable: follow it with a finger
+            // and you lose the thread. Labels are what those nets are for.
+            let span = (a.0 - b.0).abs() + (a.1 - b.1).abs();
+            if span > 130.0 || !with_wires {
+                labelled.extend(idxs.iter().copied());
+                continue;
+            }
+            let others: Vec<(f64, f64)> = placed
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !idxs.contains(i))
+                .map(|(_, p)| p.at)
+                .collect();
+            let da = if placed[idxs[0]].ang == 0 { -1.0 } else { 1.0 };
+            let db = if placed[idxs[1]].ang == 0 { -1.0 } else { 1.0 };
+            if let Some(path) = route(a, b, da, db, &bodies, &others) {
+                wires.push(path);
+                // Keep a label on one end anyway: a wire connects the two pins
+                // but KiCad would then name the net after a pin, and the name is
+                // the part a human reads. One label carries it.
+                labelled.push(idxs[0]);
+                continue;
+            }
+        }
+        labelled.extend(idxs.iter().copied());
+    }
+
+    let mut counter = 1usize;
+    for (idx, part) in parts.iter().enumerate() {
+        let s = sym_for(nl, part);
+        let (x, y) = pos[idx];
+        o.push_str(&instance(part, &s, x, y, base + counter));
+        counter += 1;
+    }
+    for path in &wires {
+        for (i, w) in path.windows(2).enumerate() {
+            o.push_str(&format!(
+                "  (wire (pts (xy {} {}) (xy {} {}))\n    (stroke (width 0) (type default))\n    (uuid {})\n  )\n",
+                num(w[0].0),
+                num(w[0].1),
+                num(w[1].0),
+                num(w[1].1),
+                uuid(900_000 + base * 1000 + counter * 10 + i)
+            ));
+        }
+    }
+    for &i in &labelled {
+        let p = &placed[i];
+        let (lx, ly) = p.at;
+        // left-side pins get the text running leftwards, otherwise the label
+        // sits on top of the pin number
+        let justify = if p.ang == 0 { "right bottom" } else { "left bottom" };
+        let id = uuid(base * 1000 + counter * 100 + p.part * 10 + p.pin);
+        // A local label only joins what is on its own sheet; a net that also
+        // lands on another page has to be global or the two halves stay apart.
+        let global = global_nets.map(|g| g.contains(&p.net)).unwrap_or(false);
+        if global {
+            o.push_str(&format!(
+                "  (global_label \"{}\" (shape input) (at {} {} 0) (fields_autoplaced yes)\n    (effects (font (size 1.27 1.27)) (justify {}))\n    (uuid {})\n    (property \"Intersheetrefs\" \"${{INTERSHEET_REFS}}\" (at {} {} 0) (effects (font (size 1.27 1.27)) hide))\n  )\n",
+                esc(&p.net),
+                num(lx),
+                num(ly),
+                if p.ang == 0 { "right" } else { "left" },
+                id,
+                num(lx),
+                num(ly)
+            ));
+        } else {
             o.push_str(&format!(
                 "  (label \"{}\" (at {} {} 0)\n    (effects (font (size 1.27 1.27)) (justify {}))\n    (uuid {})\n  )\n",
-                esc(&net),
+                esc(&p.net),
                 num(lx),
                 num(ly),
                 justify,
-                uuid(counter * 100 + i)
+                id
             ));
         }
     }
@@ -479,6 +708,93 @@ pub fn to_kicad_sch(nl: &Netlist) -> String {
     o
 }
 
+/// Flat single-page schematic: everything on one sheet.
+pub fn to_kicad_sch(nl: &Netlist) -> String {
+    render_page(nl, &order_parts(nl), None, true, 0)
+}
+
+/// A paginated drawing: one sheet instance per page on a top-level sheet, each
+/// page in its own file. Nets that cross a page boundary are drawn with global
+/// labels so the two halves still join.
+pub struct Hierarchy {
+    pub top: String,
+    pub pages: Vec<String>,
+}
+
+/// `stem` is the top sheet's file name without extension: page files are named
+/// `<stem>_p1.kicad_sch`, `<stem>_p2.kicad_sch` beside it.
+pub fn to_hierarchy(nl: &Netlist, per_page: usize, stem: &str) -> Hierarchy {
+    let per_page = per_page.max(1);
+    let ordered = order_parts(nl);
+    let chunks: Vec<&[&Part]> = ordered.chunks(per_page).collect();
+
+    // which nets reach more than one page
+    let mut page_of: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut split: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for (pi, chunk) in chunks.iter().enumerate() {
+        for net in &nl.nets {
+            let touches = net.pins.iter().any(|(r, _)| chunk.iter().any(|p| &p.reference == r));
+            if !touches {
+                continue;
+            }
+            if let Some(prev) = page_of.get(net.name.as_str()) {
+                if *prev != pi {
+                    split.insert(net.name.clone());
+                }
+            } else {
+                page_of.insert(net.name.as_str(), pi);
+            }
+        }
+    }
+
+    let pages: Vec<String> = chunks
+        .iter()
+        .enumerate()
+        .map(|(i, chunk)| render_page(nl, chunk, Some(&split), true, (i + 1) * 10_000))
+        .collect();
+
+    let mut o = String::new();
+    o.push_str("(kicad_sch (version 20231120) (generator eeschema)\n");
+    o.push_str(&format!("  (uuid {})\n", uuid(0)));
+    o.push_str("  (paper \"A3\")\n");
+    let t = &nl.title;
+    if !(t.title.is_empty() && t.date.is_empty() && t.rev.is_empty() && t.company.is_empty()) {
+        o.push_str("  (title_block\n");
+        if !t.title.is_empty() {
+            o.push_str(&format!("    (title \"{}\")\n", esc(&t.title)));
+        }
+        if !t.date.is_empty() {
+            o.push_str(&format!("    (date \"{}\")\n", esc(&t.date)));
+        }
+        if !t.rev.is_empty() {
+            o.push_str(&format!("    (rev \"{}\")\n", esc(&t.rev)));
+        }
+        if !t.company.is_empty() {
+            o.push_str(&format!("    (company \"{}\")\n", esc(&t.company)));
+        }
+        o.push_str("  )\n");
+    }
+    o.push_str("  (lib_symbols)\n");
+    for i in 0..chunks.len() {
+        let col = i % 2;
+        let row = i / 2;
+        let x = 30.0 + col as f64 * 100.0;
+        let y = 30.0 + row as f64 * 70.0;
+        o.push_str(&format!(
+            "  (sheet (at {X} {Y}) (size 60 40)\n    (stroke (width 0.1524) (type solid))\n    (fill (color 0 0 0 0.0000))\n    (uuid {U})\n    (property \"Sheetname\" \"P{N}\" (at {X} {YT} 0) (effects (font (size 2 2)) (justify left bottom)))\n    (property \"Sheetfile\" \"{F}\" (at {X} {YB} 0) (effects (font (size 1.27 1.27)) (justify left top)))\n  )\n",
+            X = num(x),
+            Y = num(y),
+            YT = num(y - 1.0),
+            YB = num(y + 41.0),
+            U = uuid(1000 + i),
+            N = i + 1,
+            F = esc(&format!("{stem}_p{}.kicad_sch", i + 1)),
+        ));
+    }
+    o.push_str("  (sheet_instances (path \"/\" (page \"1\")))\n)\n");
+    let _ = chunks.len();
+    Hierarchy { top: o, pages }
+}
 fn instance(part: &Part, s: &Sym, x: f64, y: f64, id: usize) -> String {
     let mut o = String::new();
     o.push_str(&format!(

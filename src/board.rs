@@ -265,11 +265,13 @@ pub fn to_kicad_pcb_with(b: &PlacedBoard, mask_clearance: f64) -> String {
         if poly.len() >= 3 {
             let layer = if pour.top { "F.Cu" } else { "B.Cu" };
             o.push_str(&format!(
-                "  (zone\n    (net {}) (net_name \"{}\")\n    (layer \"{}\")\n    (hatch edge 0.5)\n    (connect_pads (clearance {}))\n    (min_thickness 0.25)\n    (fill yes (thermal_gap 0.3) (thermal_bridge_width 0.3))\n    (polygon\n      (pts\n",
+                "  (zone\n    (net {}) (net_name \"{}\")\n    (layer \"{}\")\n    (hatch edge 0.5)\n    (connect_pads (clearance {}))\n    (min_thickness 0.25)\n    (fill yes (thermal_gap {}) (thermal_bridge_width {}))\n    (polygon\n      (pts\n",
                 pour.net_index,
                 pour.net,
                 layer,
-                fmt_num(pour.clearance)
+                fmt_num(pour.clearance),
+                fmt_num(pour.thermal_gap),
+                fmt_num(pour.thermal_width)
             ));
             for (x, y) in &poly {
                 o.push_str(&format!("        (xy {} {})\n", fmt_num(*x), fmt_num(*y)));
@@ -523,6 +525,16 @@ fn parse_zone(root: &crate::sexpr::Sexp, nets: &[String]) -> Option<crate::zone:
             edge = x.min(y);
         }
     }
+    // thermal settings live in `(fill yes (thermal_gap g) (thermal_bridge_width w))`
+    let fill = z.child("fill");
+    let thermal_gap = fill
+        .and_then(|f| f.child("thermal_gap"))
+        .and_then(|t| t.arg_f64(1))
+        .unwrap_or(0.3);
+    let thermal_width = fill
+        .and_then(|f| f.child("thermal_bridge_width"))
+        .and_then(|t| t.arg_f64(1))
+        .unwrap_or(0.4);
     Some(crate::zone::Pour {
         net: nets.get(net_index).cloned().unwrap_or_else(|| "GND".into()),
         net_index,
@@ -530,5 +542,7 @@ fn parse_zone(root: &crate::sexpr::Sexp, nets: &[String]) -> Option<crate::zone:
         bottom: layer.contains("B.Cu"),
         clearance,
         edge_clearance: edge,
+        thermal_gap,
+        thermal_width,
     })
 }
