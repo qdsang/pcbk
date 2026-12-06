@@ -134,10 +134,20 @@ pub fn area(poly: &Poly) -> f64 {
 /// Spokes that join a poured-net pad to the plane. Returned as axis-aligned
 /// rectangles in board coordinates: the horizontal pair plus the vertical pair,
 /// each long enough to reach past the clearance ring on both sides.
+/// How far a spoke has to run, measured from the pad centre, before it is
+/// clear of the relief gap and the fill margin and lands on the plane.
+pub fn spoke_reach(pad: &crate::board::AbsPad, p: &Pour) -> f64 {
+    let (hw, hh) = (pad.w / 2.0, pad.h / 2.0);
+    hw.max(hh) + p.clearance + p.thermal_gap.min(p.clearance) + 0.4
+}
+
 pub fn thermal_spokes(pad: &crate::board::AbsPad, p: &Pour) -> Vec<(f64, f64, f64, f64)> {
     let (hw, hh) = (pad.w / 2.0, pad.h / 2.0);
-    let reach_x = hw + p.clearance + p.thermal_gap.min(p.clearance);
-    let reach_y = hh + p.clearance + p.thermal_gap.min(p.clearance);
+    // Reach past the relief *and* past the fill margin: the plane is pulled
+    // back by an extra grid margin on top of the clearance, so a spoke that
+    // only spans clearance + gap would barely touch the copper at all.
+    let reach_x = hw + p.clearance + p.thermal_gap.min(p.clearance) + 0.3;
+    let reach_y = hh + p.clearance + p.thermal_gap.min(p.clearance) + 0.3;
     let w = p.thermal_width / 2.0;
     vec![
         // horizontal: spans the pad and pokes out both sides

@@ -28,7 +28,7 @@ const CELL: f64 = 0.2;
 /// Extra pull-back on top of the rule clearance. The grid test is done at the
 /// cell centre, so a cell that passes can still have a corner `CELL * sqrt(2)/2`
 /// closer to the obstacle; this covers that with room to spare.
-const MARGIN: f64 = 0.18;
+const MARGIN: f64 = 0.26;
 
 struct R {
     x0: f64,
@@ -290,6 +290,7 @@ fn carve_voids(grid: &mut [u8], nx: usize, ny: usize) {
     }
 }
 
+
 fn stamp(grid: &mut [u8], nx: usize, ny: usize, x0: f64, y0: f64, x1: f64, y1: f64, blocker: &Blocker) {
     let i0 = (x0 / CELL).floor().max(0.0) as usize;
     let i1 = ((x1 / CELL).ceil() as usize).min(nx.saturating_sub(1));
@@ -424,7 +425,9 @@ pub fn contours(grid: &[u8], nx: usize, ny: usize) -> Vec<Vec<(f64, f64)>> {
             }
         }
         if simp.len() >= 3 {
-            out.push(simp.into_iter().map(|(x, y)| (x as f64 * CELL, y as f64 * CELL)).collect());
+            let ring: Vec<(f64, f64)> =
+                simp.into_iter().map(|(x, y)| (x as f64 * CELL, y as f64 * CELL)).collect();
+            out.push(simplify_ring(&ring, SIMPLIFY));
         }
     }
     out
@@ -483,6 +486,72 @@ fn prune(grid: &mut [u8], nx: usize, ny: usize, seeds: &[usize]) {
 /// Delete copper that is only one cell thick. A 0.2 mm ribbon is under the
 /// zone's 0.25 mm min_thickness and DRC reports it as a sliver; the plane does
 /// not need those threads, and whatever hung off them alone goes in `prune`.
+/// Grid boundaries are staircases: a 45-degree trace or a round pad clearance
+/// comes out as a run of one-cell right angles, which reads as a sawblade at
+/// any zoom. Douglas-Peucker collapses each staircase into the line it was
+/// approximating. The tolerance stays under `MARGIN`, so the straightened edge
+/// can never reach into the clearance it was cut for.
+const SIMPLIFY: f64 = 0.14;
+
+fn simplify_ring(ring: &[(f64, f64)], tol: f64) -> Vec<(f64, f64)> {
+    if ring.len() <= 4 {
+        return ring.to_vec();
+    }
+    // split at the vertex farthest from the first one so both halves are
+    // well-conditioned for an open-polyline pass
+    let (x0, y0) = ring[0];
+    let mut far = 0;
+    let mut best = 0.0;
+    for (i, (x, y)) in ring.iter().enumerate() {
+        let d = (x - x0).powi(2) + (y - y0).powi(2);
+        if d > best {
+            best = d;
+            far = i;
+        }
+    }
+    let mut a: Vec<(f64, f64)> = rdp(&ring[..=far], tol);
+    let mut b: Vec<(f64, f64)> = rdp(&ring[far..], tol);
+    a.pop();
+    b.pop();
+    let mut out = a;
+    out.extend(b);
+    if out.len() < 3 {
+        ring.to_vec()
+    } else {
+        out
+    }
+}
+
+fn rdp(pts: &[(f64, f64)], tol: f64) -> Vec<(f64, f64)> {
+    if pts.len() < 3 {
+        return pts.to_vec();
+    }
+    let (a, b) = (pts[0], pts[pts.len() - 1]);
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len = (dx * dx + dy * dy).sqrt();
+    let mut idx = 0;
+    let mut worst = 0.0;
+    for (i, p) in pts.iter().enumerate().take(pts.len() - 1).skip(1) {
+        let d = if len < 1e-12 {
+            ((p.0 - a.0).powi(2) + (p.1 - a.1).powi(2)).sqrt()
+        } else {
+            ((dx * (a.1 - p.1) - (a.0 - p.0) * dy) / len).abs()
+        };
+        if d > worst {
+            worst = d;
+            idx = i;
+        }
+    }
+    if worst <= tol {
+        return vec![a, b];
+    }
+    let mut left = rdp(&pts[..=idx], tol);
+    let right = rdp(&pts[idx..], tol);
+    left.pop();
+    left.extend(right);
+    left
+}
+
 fn solid_at(grid: &[u8], nx: usize, ny: usize, i: i32, j: i32) -> bool {
     i >= 0 && j >= 0 && (i as usize) < nx && (j as usize) < ny && grid[j as usize * nx + i as usize] != 0
 }
