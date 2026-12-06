@@ -1,6 +1,6 @@
-# 待办
+# 路线图与已知边界
 
-## 已完成（本轮）
+## 已完成
 - 符号只画网表里出现的引脚（封装 48 脚、只用 19 脚就是 19 脚符号）。
 - `--pages auto` 按 A4 容量自动分页；每页都有标题栏；垂直居中并避让右下标题栏。
 - 走线判定从 130 mm 收到 60 mm：横穿半张纸的线手指跟不上，交给 label。
@@ -20,7 +20,7 @@
 - 缺：符号只有 passive 一种电气类型（全部 `passive line`），ERC 的电源/输出冲突检查因此不生效。
 - 缺：没有层次化的 sheet pin（顶层方块上没有引脚），跨页全靠 global label。
 
-## 铺铜
+## 铺铜（填充与热焊盘）
 - 已做：**填充自己算，不再依赖 KiCad 的 ZONE_FILLER**（0.2mm 栅格 + 边界追踪写 filled_polygon）。
 - 已做：`pcbk dsn` 自己写 Specctra DSN，`pcbk import-ses` 自己读回走线——布线链路里已经没有 pcbnew。
 - 已做：KiCad DRC 复核 0 违规 / 0 未连（408 tracks / 12 vias）。
