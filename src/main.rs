@@ -845,10 +845,11 @@ fn cmd_sch(args: &[String]) -> ExitCode {
             }
         }
         println!(
-            "sch: {} parts / {} nets -> {} pages under {}",
+            "sch: {} parts / {} nets -> {} {} under {}",
             nl.parts.len(),
             nl.nets.len(),
             h.pages.len(),
+            if h.pages.len() == 1 { "page" } else { "pages" },
             out
         );
         return ExitCode::SUCCESS;
