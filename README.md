@@ -38,7 +38,7 @@ pcbk 只做这三件事，把渲染、拖拽、布线器全部砍掉。**它不�
 
 ## 用法
 
-只需要 Rust（1.70+），没有系统依赖，单个二进制。打了 tag 的版本会在 Releases 里提供 `pcbk-vX.Y.Z-linux-x86_64.tar.gz` 和 SHA256SUMS；自己编也一样，`cargo build --release` 三十秒。
+只需要 Rust（1.70+），没有系统依赖，单个二进制。不想装 Rust 也行：[Releases](https://github.com/qdsang/pcbk/releases) 里有四个平台的预编译包（`linux-x86_64` / `macos-aarch64` / `macos-x86_64` / `windows-x86_64`）和合并后的 `SHA256SUMS`，解压即用、无需安装。自己编也一样，`cargo build --release` 三十秒。
 
 ![8 器件样板](docs/sample_board.png)
 
@@ -522,7 +522,7 @@ src/outline.rs   L3  板框几何（直线 + 圆角弧），板文件与 Gerber 
 
 ## 验证口径
 
-**pcbk 运行时不依赖 KiCad。** 二进制只链接 libc/libm，`ldd` 看不到任何 KiCad 库，源码里也没有一处 `Command::new("kicad-cli")`——所有几何（铺铜、热焊、Gerber、SVG、坐标文件）都是自己算的。
+**pcbk 运行时不依赖 KiCad。** 二进制只链接 glibc 自带的 libc / libm / libgcc_s，`ldd` 看不到任何 KiCad 库，源码里也没有一处 `Command::new("kicad-cli")`——所有几何（铺铜、热焊、Gerber、SVG、坐标文件）都是自己算的。
 
 KiCad 只出现在一个地方：`scripts/verify.sh`，那是**对账套件**，专门拿官方引擎当裁判，逐对象比 pcbk 的输出。裁判当然得独立，被测对象自己给自己打分没有意义。
 
