@@ -528,34 +528,32 @@ fn cmd_pos(args: &[String]) -> ExitCode {
 }
 
 fn cmd_symlib(args: &[String]) -> ExitCode {
-    let Some(input) = args.get(1).filter(|a| !a.starts_with('-')) else {
-        eprintln!("symlib: missing <netlist.nl>");
-        return ExitCode::from(2);
-    };
+    // the netlist argument is optional: the library is the full symbol set, so
+    // installing it does not depend on any one design
+    let input = args.get(1).filter(|a| !a.starts_with('-')).cloned();
     let Some(dir) = arg_value(args, "-o") else {
         eprintln!("symlib: missing -o <dir>");
         return ExitCode::from(2);
     };
-    let src = match fs::read_to_string(input) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("symlib: cannot read {}: {}", input, e);
-            return ExitCode::FAILURE;
-        }
-    };
-    let nl = match model::parse_netlist(&src) {
-        Ok(n) => n,
-        Err(e) => {
+    if let Some(input) = &input {
+        let src = match fs::read_to_string(input) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("symlib: cannot read {}: {}", input, e);
+                return ExitCode::FAILURE;
+            }
+        };
+        if let Err(e) = model::parse_netlist(&src) {
             eprintln!("symlib: netlist error: {}", e);
             return ExitCode::FAILURE;
         }
-    };
+    }
     if let Err(e) = fs::create_dir_all(&dir) {
         eprintln!("symlib: cannot create {}: {}", dir, e);
         return ExitCode::FAILURE;
     }
     let lib = format!("{}/pcbk.kicad_sym", dir);
-    let text = schematic::to_kicad_sym(&nl);
+    let text = schematic::to_kicad_sym_full();
     if let Err(e) = fs::write(&lib, &text) {
         eprintln!("symlib: cannot write {}: {}", lib, e);
         return ExitCode::FAILURE;
@@ -659,7 +657,15 @@ fn cmd_sch(args: &[String]) -> ExitCode {
     };
     // `--pages N` turns the drawing into a hierarchy: N parts per page, each
     // page its own file, the file given by -o becomes the top sheet.
-    let pages: Option<usize> = arg_value(args, "--pages").and_then(|v| v.parse().ok());
+    // `--pages auto` (or 0) fills each sheet until it overflows; a number means
+    // a fixed count per page
+    let pages: Option<usize> = arg_value(args, "--pages").map(|v| {
+        if v.eq_ignore_ascii_case("auto") {
+            0
+        } else {
+            v.parse().unwrap_or(0)
+        }
+    });
     if let Some(n) = pages {
         let stem = std::path::Path::new(&out)
             .file_stem()

@@ -232,10 +232,15 @@ import json, sys
 d = json.load(open(sys.argv[1]))
 from collections import Counter
 c = Counter(v["type"] for s in d["sheets"] for v in s["violations"])
-# pin_not_connected: real design facts — those pins carry no net.
+# Allowed:
+#   pin_not_connected   real design facts — those pins carry no net
+#   lib_symbol_issues   the installed library is the generic full symbol set,
+#                       so a BLOCK with named pins differs from it by design;
+#                       the warning is "modified in library", not "not found"
 # Anything else (off-grid endpoints, unknown symbols, duplicate refs) is our bug.
+allowed = {"pin_not_connected", "lib_symbol_issues"}
 print(f"  erc       {sum(c.values())} findings: {dict(c)}")
-sys.exit(1 if any(k != "pin_not_connected" for k in c) else 0)
+sys.exit(1 if any(k not in allowed for k in c) else 0)
 PY
 [ $? -eq 0 ] || fail=1
 
@@ -279,6 +284,39 @@ print(f"  grid      {len(bad)} off-grid label endpoints")
 sys.exit(1 if bad else 0)
 PY
 [ $? -eq 0 ] || fail=1
+
+echo
+echo "=== Case I: 32-part board, whole chain (schematic -> netlist -> pcb -> fab) ==="
+$BIN sch examples/node.nl -o "$OUT/node.kicad_sch" --pages auto | sed 's/^/  /'
+kicad-cli sch export netlist --format kicadsexpr -o "$OUT/node.net" "$OUT/node.kicad_sch" >/dev/null 2>&1
+python3 scripts/compare_netlists.py examples/node.nl "$OUT/node.net" || fail=1
+
+$BIN build examples/node.nl -o "$OUT/node.kicad_pcb" | sed 's/^/  /'
+$BIN drc "$OUT/node.kicad_pcb" | grep RESULT | sed 's/^/  /'
+kicad-cli pcb drc --format json -o "$OUT/node_drc.json" "$OUT/node.kicad_pcb" >/dev/null 2>&1
+python3 - "$OUT/node_drc.json" <<'PY'
+import json, sys, collections
+d = json.load(open(sys.argv[1]))
+v = collections.Counter(x['type'] for x in d['violations'])
+print(f"  kicad drc {len(d['violations'])} violations {dict(v)}")
+sys.exit(1 if v else 0)
+PY
+[ $? -eq 0 ] || fail=1
+
+$BIN gerber "$OUT/node.kicad_pcb" -o "$OUT/node_gbr" | sed 's/^/  /'
+python3 - "$OUT" <<'PY'
+import sys, re, glob
+out = sys.argv[1]
+f = glob.glob(f"{out}/node_gbr/*F_Cu.gtl")[0]
+text = open(f).read()
+draws = len(re.findall(r"D0[12]\*", text))
+print(f"  F_Cu      {draws} draw ops in gerber")
+sys.exit(0 if draws > 0 else 1)
+PY
+[ $? -eq 0 ] || fail=1
+
+$BIN bom "$OUT/node.kicad_pcb" -o "$OUT/node_bom.csv" | sed 's/^/  /'
+$BIN pos "$OUT/node.kicad_pcb" -o "$OUT/node_pos.csv" | sed 's/^/  /'
 
 echo
 if [ "$fail" -eq 0 ]; then echo "ALL CHECKS PASSED"; else echo "SOME CHECKS FAILED"; fi

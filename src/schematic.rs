@@ -39,6 +39,22 @@ const CELL_BIG: f64 = 76.2;
 const ALLOWED_TOLERANCE: f64 = 1e-9;
 
 /// Sheet sizes in mm, portrait-free (width, height), smallest usable first.
+/// Height reserved at the bottom of every sheet for the title block.
+const TITLE_AREA: f64 = 25.0;
+
+/// The title block is a fixed box in the bottom-right corner, not a strip
+/// across the page: keeping parts above a 25 mm band wastes the whole left
+/// side, and is not enough on the right, where the block is ~56 mm tall.
+const TITLE_H: f64 = 58.0;
+const TITLE_W: f64 = 115.0;
+
+/// Would any part sit on top of the title block?
+fn hits_title(pos: &[(f64, f64)], pw: f64, ph: f64) -> bool {
+    let (x0, y0) = (pw - TITLE_W, ph - TITLE_H);
+    pos.iter()
+        .any(|&(x, y)| x + 12.0 > x0 && y + 9.0 > y0)
+}
+
 const PAPERS: &[(&str, f64, f64)] = &[
     ("A4", 297.0, 210.0),
     ("A3", 420.0, 297.0),
@@ -142,6 +158,9 @@ fn box_pin_pos(g: &Geom, i: usize) -> (f64, f64, usize) {
 pub struct Sym {
     pub name: String,
     pub pins: Vec<(f64, f64, usize)>,
+    /// Pin numbers in the same order as `pins`; may skip (a 48-pin package with
+    /// 19 wired pins carries 1..19 as they appear in the netlist, not 1..48).
+    pub nums: Vec<String>,
     /// Half extent above/below the origin, used for spacing.
     pub half_h: f64,
     /// Body half-extents; wires must not cross this.
@@ -181,7 +200,7 @@ fn header(name: &str, top: f64, bottom: f64) -> String {
     s
 }
 
-fn pin(number: usize, x: f64, y: f64, ang: usize, len: f64, name: &str) -> String {
+fn pin(number: &str, x: f64, y: f64, ang: usize, len: f64, name: &str) -> String {
     format!(
         "        (pin passive line (at {} {} {}) (length {})\n          (name \"{}\" (effects (font (size 1.27 1.27)))) (number \"{}\" (effects (font (size 1.27 1.27)))))\n",
         num(x),
@@ -194,6 +213,17 @@ fn pin(number: usize, x: f64, y: f64, ang: usize, len: f64, name: &str) -> Strin
 }
 
 fn block_sym(n: usize, names: &[String]) -> Sym {
+    let nums: Vec<String> = (1..=n).map(|i| i.to_string()).collect();
+    block_sym_nums(&nums, names)
+}
+
+/// Box symbol carrying an explicit pin-number list.
+///
+/// The numbers must be the ones the netlist uses, not `1..n`: a 48-pin package
+/// whose designer only wired 19 pins must show 19 pins, or ERC reports the other
+/// 29 as dangling and the sheet is unreadable.
+fn block_sym_nums(nums: &[String], names: &[String]) -> Sym {
+    let n = nums.len();
     let g = geom(n);
     let name = format!("BLOCK{n}");
     let top = g.top_y + PITCH;
@@ -211,13 +241,14 @@ fn block_sym(n: usize, names: &[String]) -> Sym {
     for i in 0..n {
         let (px, py, ang) = box_pin_pos(&g, i);
         let pname = names.get(i).cloned().unwrap_or_default();
-        s.push_str(&pin(i + 1, px, py, ang, PIN_LEN, &pname));
+        s.push_str(&pin(&nums[i], px, py, ang, PIN_LEN, &pname));
         pins.push((px, py, ang));
     }
     s.push_str("      )\n    )\n");
     Sym {
         name,
         pins,
+        nums: nums.to_vec(),
         half_h: bottom.abs().max(top),
         body: (BODY_W / 2.0, top.abs().max(bottom.abs())),
         def: s,
@@ -291,13 +322,14 @@ fn two_terminal_sym(kind: SymKind) -> Sym {
     let mut s = header(&name, 2.54, -2.54);
     s.push_str(&format!("      (symbol \"{name}_0_1\"\n{gfx}      )\n"));
     s.push_str(&format!("      (symbol \"{name}_1_1\"\n"));
-    s.push_str(&pin(1, -TWO_PIN_REACH, 0.0, 0, pin_len, "~"));
-    s.push_str(&pin(2, TWO_PIN_REACH, 0.0, 180, pin_len, "~"));
+    s.push_str(&pin("1", -TWO_PIN_REACH, 0.0, 0, pin_len, "~"));
+    s.push_str(&pin("2", TWO_PIN_REACH, 0.0, 180, pin_len, "~"));
     s.push_str("      )\n    )\n");
 
     Sym {
         name,
         pins: vec![(-TWO_PIN_REACH, 0.0, 0), (TWO_PIN_REACH, 0.0, 180)],
+        nums: vec!["1".to_string(), "2".to_string()],
         half_h: 2.54,
         body: (body.max(0.508), 1.27),
         def: s,
@@ -308,14 +340,17 @@ fn two_terminal_sym(kind: SymKind) -> Sym {
 /// the usable width. Greedy packing alone leaves a large ragged hole on the
 /// right of the last row, and a schematic that looks half-empty reads as
 /// unfinished.
-fn flow(parts: &[&Part], usable: f64) -> (Vec<(f64, f64)>, f64, f64) {
+fn flow(nl: &Netlist, parts: &[&Part], usable: f64) -> (Vec<(f64, f64)>, f64, f64) {
     let mut rows: Vec<Vec<(usize, f64, f64)>> = Vec::new();
     let mut cur: Vec<(usize, f64, f64)> = Vec::new();
     let mut cur_w = 0.0f64;
     for (i, part) in parts.iter().enumerate() {
         let k = kind_of(part);
         let (w, h) = if k == SymKind::Block {
-            let g = geom(part.spec.pads().len());
+            // the box is drawn from the pins on paper, not from the package:
+            // measuring a 48-pad part by its 19 wired pins is the difference
+            // between a full row and 120 mm of white space under it
+            let g = geom(used_pins(nl, part).len());
             (CELL_BIG, (g.top_y + PITCH - (g.bottom_y - PITCH)).max(10.16))
         } else {
             (CELL_SMALL, 5.08)
@@ -365,31 +400,111 @@ fn flow(parts: &[&Part], usable: f64) -> (Vec<(f64, f64)>, f64, f64) {
 /// Try every sheet from A4 upwards and keep the first one the drawing fits on.
 /// The layout depends on the sheet width, so this cannot be decided after the
 /// fact by measuring the widest row.
-fn layout(parts: &[&Part]) -> (String, f64, f64, Vec<(f64, f64)>) {
+fn layout(nl: &Netlist, parts: &[&Part]) -> (String, f64, f64, Vec<(f64, f64)>) {
     for &(name, pw, ph) in PAPERS {
-        let (pos, bottom, right) = flow(parts, pw - 2.0 * MARGIN);
-        if right <= pw && bottom <= ph {
-            return (name.to_string(), pw, ph, pos);
+        let (pos, bottom, right) = flow(nl, parts, pw - 2.0 * MARGIN);
+        // the title block owns the bottom-right corner; a row laid over it is
+        // not "just tight", it is unreadable, and KiCad clips it at the border
+        if right <= pw && bottom <= ph - TITLE_AREA && !hits_title(&pos, pw, ph) {
+            return (name.to_string(), pw, ph, center(pos, bottom, ph - TITLE_AREA));
         }
     }
     // too big for any standard sheet: grow a custom one
     let (_, pw, _ph) = PAPERS[PAPERS.len() - 1];
-    let (pos, bottom, right) = flow(parts, pw - 2.0 * MARGIN);
+    let (pos, bottom, right) = flow(nl, parts, pw - 2.0 * MARGIN);
     ("User".to_string(), right + MARGIN, bottom + MARGIN, pos)
+}
+
+/// Split the ordered parts into pages that each fit A4.
+///
+/// Greedy, and it re-runs the layout for every candidate count — O(n^2) on a
+/// few hundred parts is nothing next to writing the files, and it is the only
+/// way to ask the real layout function instead of guessing a capacity.
+fn fill_pages<'a>(nl: &Netlist, ordered: &[&'a Part]) -> Vec<Vec<&'a Part>> {
+    let (_, pw, ph) = PAPERS[0];
+    let mut pages = Vec::new();
+    let mut i = 0;
+    while i < ordered.len() {
+        let mut k = 1;
+        while i + k < ordered.len() {
+            let (pos, bottom, right) = flow(nl, &ordered[i..i + k + 1], pw - 2.0 * MARGIN);
+            if right > pw || bottom > ph - TITLE_AREA {
+                break;
+            }
+            if hits_title(&pos, pw, ph) && k > 0 {
+                break;
+            }
+            k += 1;
+        }
+        pages.push(ordered[i..i + k].to_vec());
+        i += k;
+    }
+    pages
+}
+
+/// Push the drawing down so the space above and below matches.
+///
+/// A few parts pinned to the top edge of A4 reads as a page that was abandoned,
+/// not one that was laid out. The shift is truncated to the 1.27 mm connection
+/// grid: moving by a free amount puts every pin off-grid and KiCad then treats
+/// the whole sheet as unconnected.
+fn center(mut pos: Vec<(f64, f64)>, content_bottom: f64, ph: f64) -> Vec<(f64, f64)> {
+    let free = ph - MARGIN - content_bottom;
+    if free <= 0.0 {
+        return pos;
+    }
+    let dy = (free / 2.0 / 1.27).floor() * 1.27;
+    for p in &mut pos {
+        p.1 += dy;
+    }
+    pos
 }
 
 /// The symbol a part instantiates, with the pin names that belong to it.
 fn sym_for(nl: &Netlist, part: &Part) -> Sym {
-    let n = part.spec.pads().len();
-    let names: Vec<String> = (1..=n)
-        .map(|i| {
+    let nums = used_pins(nl, part);
+    let names: Vec<String> = nums
+        .iter()
+        .map(|p| {
             nl.pin_names
-                .get(&(part.reference.clone(), i.to_string()))
+                .get(&(part.reference.clone(), p.clone()))
                 .cloned()
                 .unwrap_or_default()
         })
         .collect();
-    make_sym(kind_of(part), n, &names)
+    let k = kind_of(part);
+    if k == SymKind::Block {
+        block_sym_nums(&nums, &names)
+    } else {
+        make_sym(k, nums.len(), &names)
+    }
+}
+
+/// Pin numbers the part carries on paper: exactly those the netlist mentions.
+///
+/// The package may have far more pads than the design uses. Drawing them all is
+/// a schematic nobody reviews — and ERC counts every unmentioned pad as a
+/// dangling pin, which buries the real findings.
+fn used_pins(nl: &Netlist, part: &Part) -> Vec<String> {
+    let mut set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for (r, p) in nl.pin_names.keys() {
+        if r == &part.reference {
+            set.insert(p.clone());
+        }
+    }
+    for net in &nl.nets {
+        for (r, p) in &net.pins {
+            if r == &part.reference {
+                set.insert(p.clone());
+            }
+        }
+    }
+    if set.is_empty() {
+        return (1..=part.spec.pads().len()).map(|i| i.to_string()).collect();
+    }
+    let mut v: Vec<String> = set.into_iter().collect();
+    v.sort_by_key(|s| s.parse::<u32>().unwrap_or(u32::MAX));
+    v
 }
 
 /// Order parts so that connected ones land next to each other.
@@ -534,21 +649,20 @@ fn render_page(
         }
     }
 
-    let (paper, pw, ph, pos) = layout(parts);
+    let (paper, pw, ph, pos) = layout(nl, parts);
 
-    // one symbol definition per (kind, pin count)
+    // one symbol definition per (kind, pin count on paper)
+    //
+    // The name has to come from the same call that the placed instances use,
+    // otherwise the instances point at a definition that is not embedded here
+    // and KiCad drops the whole part without a word.
     let mut defs: Vec<Sym> = Vec::new();
     for part in parts {
-        let n = part.spec.pads().len();
-        let k = kind_of(part);
-        let names: Vec<String> = (1..=n)
-            .map(|i| nl.pin_names.get(&(part.reference.clone(), i.to_string())).cloned().unwrap_or_default())
-            .collect();
-        let key = if k == SymKind::Block { format!("BLOCK{n}") } else { format!("{:?}", k) };
-        if defs.iter().any(|d| d.name == key) {
+        let sym = sym_for(nl, part);
+        if defs.iter().any(|d| d.name == sym.name) {
             continue;
         }
-        defs.push(make_sym(k, n, &names));
+        defs.push(sym);
     }
 
     let root = uuid(base);
@@ -561,7 +675,7 @@ fn render_page(
         o.push_str(&format!("  (paper \"{paper}\")\n"));
     }
     let t = &nl.title;
-    if base == 0 && !(t.title.is_empty() && t.date.is_empty() && t.rev.is_empty() && t.company.is_empty()) {
+    if !(t.title.is_empty() && t.date.is_empty() && t.rev.is_empty() && t.company.is_empty()) {
         o.push_str("  (title_block\n");
         if !t.title.is_empty() {
             o.push_str(&format!("    (title \"{}\")\n", esc(&t.title)));
@@ -598,8 +712,8 @@ fn render_page(
         let (x, y) = pos[idx];
         let (bw, bh) = s.body;
         bodies.push((x - bw, y - bh, x + bw, y + bh));
-        for (i, pad) in part.spec.pads().iter().enumerate() {
-            let Some(net) = pin_net.get(&(part.reference.clone(), pad.number.to_string())) else {
+        for (i, num) in s.nums.iter().enumerate() {
+            let Some(net) = pin_net.get(&(part.reference.clone(), num.clone())) else {
                 continue;
             };
             let Some(&(px, py, ang)) = s.pins.get(i) else { continue };
@@ -625,10 +739,14 @@ fn render_page(
     for (_, idxs) in &by_net {
         if idxs.len() == 2 {
             let (a, b) = (placed[idxs[0]].at, placed[idxs[1]].at);
-            // Across half a sheet a wire is unreadable: follow it with a finger
-            // and you lose the thread. Labels are what those nets are for.
+            // A wire that crosses more than a row is unreadable: follow it with
+            // a finger and you lose the thread, and on a dense sheet it slices
+            // through everything in between. Past that length the name is
+            // cheaper to read than the line. Same-row parts sit ~63 mm apart
+            // once the row is spread, so the limit has to clear that.
             let span = (a.0 - b.0).abs() + (a.1 - b.1).abs();
-            if span > 130.0 || !with_wires {
+            let dy = (a.1 - b.1).abs();
+            if span > 80.0 || dy > 30.0 || !with_wires {
                 labelled.extend(idxs.iter().copied());
                 continue;
             }
@@ -724,9 +842,15 @@ pub struct Hierarchy {
 /// `stem` is the top sheet's file name without extension: page files are named
 /// `<stem>_p1.kicad_sch`, `<stem>_p2.kicad_sch` beside it.
 pub fn to_hierarchy(nl: &Netlist, per_page: usize, stem: &str) -> Hierarchy {
-    let per_page = per_page.max(1);
     let ordered = order_parts(nl);
-    let chunks: Vec<&[&Part]> = ordered.chunks(per_page).collect();
+    // per_page == 0 asks for automatic paging: fill each sheet until the next
+    // part would overflow A4. A fixed count cannot know that six resistors on a
+    // page look abandoned while twelve are dense.
+    let chunks: Vec<Vec<&Part>> = if per_page == 0 {
+        fill_pages(nl, &ordered)
+    } else {
+        ordered.chunks(per_page.max(1)).map(|c| c.to_vec()).collect()
+    };
 
     // which nets reach more than one page
     let mut page_of: BTreeMap<&str, usize> = BTreeMap::new();
@@ -792,7 +916,6 @@ pub fn to_hierarchy(nl: &Netlist, per_page: usize, stem: &str) -> Hierarchy {
         ));
     }
     o.push_str("  (sheet_instances (path \"/\" (page \"1\")))\n)\n");
-    let _ = chunks.len();
     Hierarchy { top: o, pages }
 }
 fn instance(part: &Part, s: &Sym, x: f64, y: f64, id: usize) -> String {
@@ -827,8 +950,8 @@ fn instance(part: &Part, s: &Sym, x: f64, y: f64, id: usize) -> String {
         num(x),
         num(y)
     ));
-    for i in 0..s.pins.len() {
-        o.push_str(&format!("    (pin \"{}\" (uuid {}))\n", i + 1, uuid(id * 1000 + i)));
+    for (i, n) in s.nums.iter().enumerate() {
+        o.push_str(&format!("    (pin \"{}\" (uuid {}))\n", n, uuid(id * 1000 + i)));
     }
     o.push_str(&format!(
         "    (instances (project \"pcbk\" (path \"/{}\" (reference \"{}\") (unit 1))))\n  )\n",
@@ -840,19 +963,30 @@ fn instance(part: &Part, s: &Sym, x: f64, y: f64, id: usize) -> String {
 
 /// Emit a standalone `.kicad_sym` library holding the same symbols, so KiCad
 /// stops calling them "not found in any library".
-pub fn to_kicad_sym(nl: &Netlist) -> String {
+/// Upper bound on the box-symbol pin count the library carries.
+pub const MAX_BLOCK_PINS: usize = 64;
+
+/// Every symbol pcbk can emit, independent of any particular netlist.
+///
+/// The library is an install-once asset. Generating it from the netlist at hand
+/// means the schematic built yesterday reports "Symbol not found" as soon as
+/// today's build overwrites the file with a different (smaller) set — a failure
+/// that only shows up in the editor, long after the netlist comparison passed.
+pub fn to_kicad_sym_full() -> String {
     let mut defs: Vec<Sym> = Vec::new();
-    for part in &nl.parts {
-        let n = part.spec.pads().len();
-        let k = kind_of(part);
-        let key = if k == SymKind::Block { format!("BLOCK{n}") } else { format!("{:?}", k) };
-        if defs.iter().any(|d| d.name == key) {
-            continue;
-        }
-        let names: Vec<String> = (1..=n)
-            .map(|i| nl.pin_names.get(&(part.reference.clone(), i.to_string())).cloned().unwrap_or_default())
-            .collect();
-        defs.push(make_sym(k, n, &names));
+    for k in [
+        SymKind::Resistor,
+        SymKind::Capacitor,
+        SymKind::Inductor,
+        SymKind::Diode,
+        SymKind::Led,
+        SymKind::Crystal,
+        SymKind::TwoPin,
+    ] {
+        defs.push(make_sym(k, 2, &[]));
+    }
+    for n in 2..=MAX_BLOCK_PINS {
+        defs.push(make_sym(SymKind::Block, n, &[]));
     }
     let mut o = String::new();
     o.push_str("(kicad_symbol_lib (version 20231120) (generator pcbk)\n");

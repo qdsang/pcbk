@@ -121,7 +121,10 @@ impl FootprintSpec {
                 let outer = span / 2.0 + SOIC_TOE;
                 let pad_len = outer - inner;
                 let row_x = (inner + outer) / 2.0;
-                let pad_wid = lead_w + SIDE * 2.0;
+                // same clamp as the QFP: the side growth must not eat the web,
+                // a 0.95 mm SOIC with 0.8 mm pads leaves exactly the 0.15 mm
+                // that most fabs will not hold
+                let pad_wid = (lead_w + SIDE * 2.0).min(pitch - 0.2);
                 let mut out = Vec::with_capacity(*pins);
                 let y0 = (per_side as f64 - 1.0) * pitch / 2.0;
                 // left column, top -> bottom (pin 1 at top-left; KiCad Y is down,
@@ -140,7 +143,11 @@ impl FootprintSpec {
             FootprintSpec::Qfp { pins, pitch, lead_w, body_x, body_y } => {
                 let per_side = pins / 4;
                 let pad_len = 0.9 + 0.75 * pitch;
-                let pad_wid = lead_w + SIDE * 2.0;
+                // Side growth is clamped by the pitch: on a 0.5 mm QFP the naive
+                // `lead + 2*side` is 0.5 mm wide, i.e. exactly the pitch, and
+                // every neighbouring pair of pads is a short. Leave 0.2 mm of
+                // web instead — that is what the packages are designed for.
+                let pad_wid = (lead_w + SIDE * 2.0).min(pitch - 0.2);
                 let hx = body_x / 2.0 - QFP_HEEL + pad_len / 2.0;
                 let hy = body_y / 2.0 - QFP_HEEL + pad_len / 2.0;
                 let span_x = (per_side as f64 - 1.0) * pitch / 2.0;

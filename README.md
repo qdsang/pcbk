@@ -20,13 +20,14 @@ pcbk 只做这三件事，把渲染、拖拽、布线器全部砍掉。**它不�
 
 | 指标 | 数值 |
 |---|---|
-| 二进制体积 | 725 KB（无外部动态库） |
+| 二进制体积 | 883 KB（903208 字节，无外部动态库） |
 | MCP 工具 schema | 2597 字节 / 约 721 token，4 个工具 |
 | 样板板构建 | 8 器件 / 26 焊盘 / 8 网络，8068 字节，1.33 ms |
+| 端到端案例 | 32 器件 / 124 焊盘 / 26 网络，100×75 板，7.5 ms |
 | 确定性 | 同输入两次构建 sha256 完全一致（`4d1bceb1035969b0…`） |
-| 单元测试 | 38 项全部通过 |
+| 单元测试 | 52 项全部通过 |
 | 第三方解析 | kiutils 独立读取成功，网络连接 8/8 与网表一致 |
-| 官方验证 | KiCad 8.0.9 `kicad-cli pcb drc`：**0 违规**（含库注册后、含丝印压铜检查），只剩 16 条未布线 |
+| 官方验证 | KiCad 8.0.9 `kicad-cli pcb drc`：**0 违规、0 未布线**（布线后） |
 | 数值对账 | 0.1mm 间距用例：pcbk `0.100` / KiCad `0.1000`，对象与数值完全一致 |
 | 封装校准 | 6 种封装（2–32 脚）对官方库最大偏差 **0.000 mm** |
 | Gerber 对账 | 6 层 + 钻孔，逐对象坐标与孔径尺寸与官方导出器**完全一致** |
@@ -88,6 +89,16 @@ pin U1.1 PA0                        # 引脚名
 | `hdr:<行>x<列>` | 2.54mm 通孔排针 |
 
 封装是**算出来的**，不是查库。系数不再靠猜，而是从 KiCad 官方库反推出来的（见下一节）。
+
+### 焊盘宽度按 pitch 收口
+
+焊盘宽度算的是 `lead_w + 2×side`，但侧向余量必须让位给 pitch：
+
+```rust
+pad_wid = (lead_w + SIDE * 2.0).min(pitch - 0.2)
+```
+
+0.5 mm pitch 的 QFP-48、0.95 mm 的 SOIC-6，按原式算出来是 0.5 mm 和 0.8 mm——前者正好等于 pitch，相邻焊盘首尾相接；后者只剩 0.15 mm 的网，多数板厂做不出来。KiCad 对这块板报了 17 条 `shorting_items` 和 44 条 `solder_mask_bridge`，而 pcbk 自己的 DRC 一条没报，因为它跳过同一封装内部的间距（封装几何由封装负责）。**那次是官方引擎抓到了我们自己看不到的短路。**
 
 ### 校准结果
 
@@ -198,6 +209,12 @@ GND 焊盘不实连，而是挖一圈 0.3mm 的缝、再用 4 条 0.4mm 宽的�
 
 做法是 0.25mm 网格上的 flood fill：从每个 GND 焊盘（连同它的辐条）出发往里灌，灌不到的铜就是孤岛，按行合并成矩形，再用 `%LPC*%` 挖掉。样例板上没有孤岛（整板一圈都连通），单测里专门构造了一个被 4 个焊盘封死的中心小块验证能抓到。
 
+### 走线与过孔
+
+Gerber 会画 `(segment)` 和 `(via)`：走线用圆形光圈两头圆（`stroke-linecap: round` 对应 Gerber 的圆头线），过孔是 flash。
+
+绘制顺序是 铺铜 region → LPC 挖孔/孤岛 → 辐条 → **走线** → 焊盘 flash。走线排在挖孔之后，否则会被负片擦掉；排在焊盘之前，否则线头会露在焊盘边上。
+
 ### 限制（都是刻意的）
 
 - 只支持单层单个 zone。多 zone 与优先级需要完整的多边形布尔库。
@@ -253,6 +270,14 @@ sch: 8 parts / 7 nets -> demo.kicad_sch  (21152 bytes)
 
 两个引脚之外的"R"（排阻）会被降级成方框——一个 4 脚的电阻符号画成电阻是错的。
 
+### 只画网表里出现的引脚
+
+符号的引脚数取自**网表里这个器件实际出现的引脚**，不是封装的焊盘数。
+
+QFP-48 的 MCU 只用了 19 个脚时，按 48 画就有 29 个悬空引脚，ERC 一条条报 `pin_not_connected`，真的问题会被埋掉。所以 U1 在这块板上就是一个 19 脚的方框，编号 1…19。
+
+代价要写清楚：原理图符号的引脚数小于封装焊盘数，KiCad 的 "Update PCB from schematic" 会不知道 20–48 号焊盘属于谁。pcbk 的板是从网表直接建的，不走那条路。
+
 ### 引脚名
 
 网表里的 `pin <ref>.<n> <name>` 会写进符号定义，IC 的 `PA0`、`VDD`、`BOOT0` 就是这么来的。不写就没有名字，只有引脚号。
@@ -289,6 +314,8 @@ date 2026-12-06
 ```
 
 每页 12 个器件，`board.kicad_sch` 变成顶层，页面文件是 `board_p1.kicad_sch`、`board_p2.kicad_sch`……
+
+`--pages auto` 不给数字，按 A4 容量自动分页：每页一直加器件，直到再放一个就要压到标题栏或出边框。固定数字猜不准——6 个电阻在 A4 上像没画完，12 个才像张图。
 
 跨页的网络用 **global label**，页内的用 local label。这不是风格问题：local label 只连同一张图，跨页还用它，两个半张图就永远接不上，而 DRC 一条都不报。验证还是那一条——`kicad-cli sch export netlist` 从顶层读，导出的网表必须和输入一个不差。
 
@@ -329,6 +356,37 @@ erc       4 findings: {'pin_not_connected': 4}
 - KiCad 8.0.9 不认识 `(embedded_fonts no)`，会 `Failed to load schematic file`。
 - 引脚间距 2.54mm 打出来 label 挤成一团，用 5.08；左侧引脚的 label 要右对齐，否则文字压住引脚号。
 - `kicad-cli sch export svg` 出的中文标题在无中文字体的环境里会显示成方块，这是渲染环境的字体缺失，不是文件的问题，KiCad GUI 打开正常。
+
+## 端到端案例：32 器物节点板
+
+`examples/node.nl` 是一块能拿去投板的完整设计：STM32G071（QFP-48）+ LDO + 8 个去耦 + 4 路 LED + 4 路按键 + USB + 晶振 + 排针，100×75 mm。
+
+```bash
+pcbk sch  examples/node.nl -o build/node.kicad_sch --pages auto   # 2 页原理图
+pcbk build examples/node.nl -o build/node.kicad_pcb               # 板
+scripts/route.sh examples/node.nl build/node                      # 布线 + 铺铜
+```
+
+自动分页的结果是 2 页：第一页主控与去耦，第二页按键、LED、接口。从顶层导出网表，26 网络 / 89 引脚与输入一个不差。
+
+### 布线：为什么不在引擎里
+
+布线器本身不是这个项目要解决的问题——KiCad 的推挤布线器调了十几年，从零写一个只能更差。所以链路是：DSN 出去，freerouting 无界面跑，SES 回来。
+
+```bash
+scripts/route.sh examples/node.nl build/node
+  route     Auto-routing was completed in 5.97 seconds.
+  route     Route optimization was completed in 36.02 seconds and it improved the design by ~52.00%.
+  import    260 tracks, 15 vias -> build/node_routed.kicad_pcb
+  drc       0 violations {}, 0 unconnected
+```
+
+两个坑都是实测踩出来的：
+
+- **DSN 里不能带铺铜**。zone 导出成 plane，布线器不碰 plane，GND 就整片不布，板子回来 63 个焊盘全悬空。
+- **freerouting 1.9 的入口是 GUI 类**，`-Djava.awt.headless=true` 会崩在 `getScreenSize`。要真 Xvfb，而且要装 `openjdk-17-jre`（不是 `-headless` 那个包，缺 `libawt_xawt.so`）。
+
+布线后由 KiCad 自己的 `ZONE_FILLER` 填铜——铺铜参数是我们写的、几何是 KiCad 算的，这样 DRC 认，Gerber 也对得上。
 
 ## 架构
 

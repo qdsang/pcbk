@@ -55,10 +55,33 @@ impl PlacedFp {
     }
 }
 
+/// A routed track, as written by an external router and read back for review.
 #[derive(Debug, Clone)]
+pub struct Track {
+    pub x1: f64,
+    pub y1: f64,
+    pub x2: f64,
+    pub y2: f64,
+    pub width: f64,
+    pub back: bool,
+}
+
+/// A plated through via.
+#[derive(Debug, Clone)]
+pub struct Via {
+    pub x: f64,
+    pub y: f64,
+    pub size: f64,
+    pub drill: f64,
+}
+
 pub struct PlacedBoard {
     /// Ground pour, when the netlist asked for one.
     pub pour: Option<crate::zone::Pour>,
+    /// Copper tracks. Empty for a board straight out of `build` — routing is a
+    /// separate step — filled in when a routed board is read back.
+    pub tracks: Vec<Track>,
+    pub vias: Vec<Via>,
     pub board: BoardSpec,
     /// index 0 is always the empty net
     pub nets: Vec<String>,
@@ -139,7 +162,7 @@ pub fn from_netlist(nl: &Netlist) -> PlacedBoard {
         }
     });
 
-    PlacedBoard { board: nl.board.clone(), nets, footprints, pour }
+    PlacedBoard { board: nl.board.clone(), nets, footprints, pour, tracks: Vec::new(), vias: Vec::new() }
 }
 
 // ---------------------------------------------------------------- writing
@@ -295,6 +318,10 @@ fn write_pad_net(p: &AbsPad, origin: (f64, f64), nets: &[String], out: &mut Stri
             out.push_str(&format!("(size {} {}) ", fmt_num(p.w), fmt_num(p.h)));
             out.push_str(&format!("(drill {}) ", fmt_num(d)));
             out.push_str("(layers \"*.Cu\" \"*.Mask\") ");
+            // A through-hole connector pin is soldered by hand and carries
+            // current: solid copper beats a thermal here, and a thermal that
+            // the router pinches down to one spoke is a cold joint waiting.
+            out.push_str("(zone_connect 2) ");
         }
         None => {
             out.push_str(&format!("smd {} ", pad_shape_str(p.shape)));
@@ -456,11 +483,35 @@ pub fn parse_board(src: &str) -> Result<PlacedBoard, String> {
 
     let pour = parse_zone(&root, &nets);
 
+    let mut tracks = Vec::new();
+    for t in root.children("segment") {
+        let (Some(a), Some(b)) = (t.child("start"), t.child("end")) else { continue };
+        let (Some(x1), Some(y1)) = (a.arg_f64(1), a.arg_f64(2)) else { continue };
+        let (Some(x2), Some(y2)) = (b.arg_f64(1), b.arg_f64(2)) else { continue };
+        tracks.push(Track {
+            x1, y1, x2, y2,
+            width: t.child("width").and_then(|w| w.arg_f64(1)).unwrap_or(0.25),
+            back: t.child("layer").and_then(|l| l.arg_str(1)) == Some("B.Cu"),
+        });
+    }
+    let mut vias = Vec::new();
+    for v in root.children("via") {
+        let at = v.child("at");
+        let (Some(x), Some(y)) = (at.and_then(|a| a.arg_f64(1)), at.and_then(|a| a.arg_f64(2))) else { continue };
+        vias.push(Via {
+            x, y,
+            size: v.child("size").and_then(|s| s.arg_f64(1)).unwrap_or(0.6),
+            drill: v.child("drill").and_then(|s| s.arg_f64(1)).unwrap_or(0.3),
+        });
+    }
+
     Ok(PlacedBoard {
         board: BoardSpec { width: w, height: h, thickness, corner_r },
         pour,
         nets,
         footprints,
+        tracks,
+        vias,
     })
 }
 

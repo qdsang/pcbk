@@ -233,6 +233,25 @@ pub fn render_with(pcb: &PlacedBoard, layer: Layer, opts: &Opts) -> String {
                 next_code += 1;
             }
         }
+        if layer.is_copper() {
+            let back = layer == Layer::BCu;
+            for t in pcb.tracks.iter().filter(|t| t.back == back) {
+                let a = Aperture::Circle(t.width);
+                let k = a.key();
+                if !apertures.contains_key(&k) {
+                    apertures.insert(k, (next_code, a));
+                    next_code += 1;
+                }
+            }
+            for v in &pcb.vias {
+                let a = Aperture::Circle(v.size);
+                let k = a.key();
+                if !apertures.contains_key(&k) {
+                    apertures.insert(k, (next_code, a));
+                    next_code += 1;
+                }
+            }
+        }
         // a pour needs every clearance ring defined up front, poured-net pads
         // included (they get the narrower thermal gap), plus the spoke bars
         if pour_on(pcb, layer) {
@@ -330,6 +349,37 @@ pub fn render_with(pcb: &PlacedBoard, layer: Layer, opts: &Opts) -> String {
                     }
                 }
                 let _ = islands.len();
+            }
+        }
+    }
+
+    // routed copper: tracks and vias. Drawn after the pour (its LPC holes would
+    // otherwise erase them) and before the pad flashes, so a track that stops
+    // at a pad is covered by it instead of stopping visibly short.
+    if layer.is_copper() {
+        let back = layer == Layer::BCu;
+        let mut last = 0usize;
+        for t in pcb.tracks.iter().filter(|t| t.back == back) {
+            let a = Aperture::Circle(t.width);
+            if let Some((code, _)) = apertures.get(&a.key()) {
+                if *code != last {
+                    s.push_str(&format!("D{}*\n", code));
+                    last = *code;
+                }
+                s.push_str(&format!(
+                    "X{}Y{}D02*\nX{}Y{}D01*\n",
+                    gx(t.x1), gy(t.y1), gx(t.x2), gy(t.y2)
+                ));
+            }
+        }
+        for v in &pcb.vias {
+            let a = Aperture::Circle(v.size);
+            if let Some((code, _)) = apertures.get(&a.key()) {
+                if *code != last {
+                    s.push_str(&format!("D{}*\n", code));
+                    last = *code;
+                }
+                s.push_str(&format!("X{}Y{}D03*\n", gx(v.x), gy(v.y)));
             }
         }
     }

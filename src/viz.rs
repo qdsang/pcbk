@@ -31,6 +31,26 @@ pub fn to_svg(b: &PlacedBoard, scale: f64) -> String {
         fmt_num(b.board.width), fmt_num(b.board.height)
     ));
 
+    // copper tracks: back layer first, so front copper reads on top
+    for t in &b.tracks {
+        if !t.back {
+            continue;
+        }
+        s.push_str(&format!(
+            "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"#1f6feb\" stroke-width=\"{}\" stroke-linecap=\"round\" opacity=\"0.55\"/>\n",
+            fmt_num(t.x1), fmt_num(t.y1), fmt_num(t.x2), fmt_num(t.y2), fmt_num(t.width)
+        ));
+    }
+    for t in &b.tracks {
+        if t.back {
+            continue;
+        }
+        s.push_str(&format!(
+            "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"#c9a227\" stroke-width=\"{}\" stroke-linecap=\"round\"/>\n",
+            fmt_num(t.x1), fmt_num(t.y1), fmt_num(t.x2), fmt_num(t.y2), fmt_num(t.width)
+        ));
+    }
+
     // pads
     for fp in &b.footprints {
         for p in &fp.pads {
@@ -68,6 +88,18 @@ pub fn to_svg(b: &PlacedBoard, scale: f64) -> String {
                 ));
             }
         }
+    }
+
+    // vias, drawn over the copper they stitch
+    for v in &b.vias {
+        s.push_str(&format!(
+            "<circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"#c9a227\" stroke=\"#0d1117\" stroke-width=\"0.08\"/>\n",
+            fmt_num(v.x), fmt_num(v.y), fmt_num(v.size / 2.0)
+        ));
+        s.push_str(&format!(
+            "<circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"#0d1117\"/>\n",
+            fmt_num(v.x), fmt_num(v.y), fmt_num(v.drill / 2.0)
+        ));
     }
 
     // reference designators above each part
