@@ -23,12 +23,16 @@ use crate::zone::Pour;
 
 /// Grid pitch. 0.2 mm keeps the step below the 0.25 mm zone `min_thickness`,
 /// so no rectangle is too thin for KiCad to keep.
-const CELL: f64 = 0.2;
+const CELL: f64 = 0.1;
 
 /// Extra pull-back on top of the rule clearance. The grid test is done at the
 /// cell centre, so a cell that passes can still have a corner `CELL * sqrt(2)/2`
 /// closer to the obstacle; this covers that with room to spare.
 const MARGIN: f64 = 0.26;
+
+/// Rings smaller than this are fragments left in corners by keep-outs, never
+/// copper that carries anything.
+const MIN_ISLAND_MM2: f64 = 1.0;
 
 struct R {
     x0: f64,
@@ -145,6 +149,11 @@ pub fn fill(b: &PlacedBoard, p: &Pour, back: bool) -> Vec<Vec<(f64, f64)>> {
         }
         dots.push((v.x, v.y, v.size / 2.0 + p.clearance + MARGIN));
     }
+    // NPTH mounting holes are bare board: the plane has to keep the same
+    // clearance from the hole wall as it does from any other small hole.
+    for h in &b.holes {
+        dots.push((h.x, h.y, h.d / 2.0 + p.clearance + MARGIN));
+    }
 
     let blocker = Blocker { hard, thermal, segs, dots };
 
@@ -195,7 +204,27 @@ pub fn fill(b: &PlacedBoard, p: &Pour, back: bool) -> Vec<Vec<(f64, f64)>> {
     // pad of the net
     prune(&mut grid, nx, ny, &seeds);
 
+    // A corner sliver between a mounting hole's keep-out and the board edge is
+    // copper as far as the flood is concerned, but it touches nothing, so every
+    // DRC reports it as an isolated island. Drop rings too small to be useful.
     contours(&grid, nx, ny)
+        .into_iter()
+        .filter(|ring| ring_area(ring) >= MIN_ISLAND_MM2)
+        .collect()
+}
+
+/// Shoelace area, in mm².
+fn ring_area(ring: &[(f64, f64)]) -> f64 {
+    if ring.len() < 3 {
+        return 0.0;
+    }
+    let mut a = 0.0;
+    for i in 0..ring.len() {
+        let (x1, y1) = ring[i];
+        let (x2, y2) = ring[(i + 1) % ring.len()];
+        a += x1 * y2 - x2 * y1;
+    }
+    (a / 2.0).abs()
 }
 
 /// Open a corridor from every enclosed void out to the board edge.
@@ -490,7 +519,7 @@ fn prune(grid: &mut [u8], nx: usize, ny: usize, seeds: &[usize]) {
 /// any zoom. Douglas-Peucker collapses each staircase into the line it was
 /// approximating. The tolerance stays under `MARGIN`, so the straightened edge
 /// can never reach into the clearance it was cut for.
-const SIMPLIFY: f64 = 0.14;
+const SIMPLIFY: f64 = 0.10;
 
 fn simplify_ring(ring: &[(f64, f64)], tol: f64) -> Vec<(f64, f64)> {
     if ring.len() <= 4 {

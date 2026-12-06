@@ -543,7 +543,7 @@ fn schematic_carries_pin_names_and_the_title_block() {
 
 #[test]
 fn symbol_library_drops_the_library_prefix() {
-    let nl = model::parse_netlist("board 40 30\npart R1 10k 0603\npart U1 MCU soic:8:p1.27:w6.0:l0.4\nnet A R1.1 U1.1\n").unwrap();
+    let _nl = model::parse_netlist("board 40 30\npart R1 10k 0603\npart U1 MCU soic:8:p1.27:w6.0:l0.4\nnet A R1.1 U1.1\n").unwrap();
     let lib = crate::schematic::to_kicad_sym_full();
     assert!(lib.starts_with("(kicad_symbol_lib"));
     assert!(!lib.contains("pcbk:"), "a standalone library must not prefix its own names");
@@ -607,6 +607,9 @@ fn pour_finds_sealed_copper_and_removes_it() {
         tracks: Vec::new(),
         vias: Vec::new(),
         nets: vec![String::new(), "SIG".into(), "GND".into()],
+        holes: Vec::new(),
+        copper_top: Vec::new(),
+        copper_bottom: Vec::new(),
         footprints: vec![
             PlacedFp {
                 reference: "R1".into(),

@@ -2,7 +2,20 @@
 
 ## 未发布
 
+### 新增
+
+- 网表新增 `fp <名字> <x> <y> <宽> <高> [round]`：逐 pad 定义自定义封装，pad 按出现顺序编号 1..n，上限 256。`part` 用 `fp:<名字>` 引用。模块类器件（ESP32-WROOM 的 38 个 1.27mm 焊盘、USB-C 的 0.5mm 双排、SOT-223 的散热片）靠它才能写进网表。
+- 网表新增 `hole <x> <y> <直径>`：NPTH 安装孔，0.5–12mm。孔不进 BOM、不进坐标文件，只在板文件里写 `np_thru_hole`、在钻孔文件里出一刀。
+- 新增两个样板：`examples/chaser.nl`（555 + CD4017 十路流水灯，28 器件）和 `examples/esp32dev.nl`（ESP32 开发板，27 器件 / 156 pad）。
+
 ### 修正
+
+- 带旋转的器件，`to_kicad_pcb` 写 pad 时未反旋转，读回时又转一次，同一块板在 pcbk 眼里和 KiCad 眼里方向相反。现在 pad 按封装局部坐标写出：`(at x y rot)` 交给 KiCad 自己转。
+- `rotate()` 在 Y 轴向下的板坐标系里按数学方向旋转，正角度转了反方向。
+- 铺铜不避让 NPTH 孔，安装孔周围留一圈铜，KiCad DRC 报 `hole_clearance`。`fill` 现在把孔当圆形障碍，半径加 clearance。
+- 铺铜在板角和孔周围留下面积小于 1mm² 的孤立碎片，DRC 报 `isolated_copper`。填充后按环面积过滤。
+- `pcbk svg` 不画铺铜、不画安装孔、不画器件轮廓。现在三者都画：板文件里有 `filled_polygon` 就用它，没有就按同样参数现算。
+- 填充栅格 0.2mm → 0.1mm，简化容差 0.14 → 0.10；板边和孔的铜皮边缘不再有明显阶梯。`import-ses` 单板耗时 200ms → 800ms。
 
 - `filled_polygon` 现在显式闭合（末点重复首点），与 KiCad 自己写出的格式一致。之前不闭合也能渲染，但文件不同。
 - 输出路径的父目录不存在时自动创建。之前 `pcbk sch ... -o new/dir/x.kicad_sch` 直接报 `No such file or directory`。

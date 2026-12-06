@@ -104,6 +104,22 @@ pin U1.1 PA0                        # 引脚名
 | `soic:<脚数>:p<间距>:w<跨距>:l<引脚宽>` | 翼形引脚，如 `soic:8:p1.27:w5.4:l0.5` |
 | `qfp:<脚数>:p<间距>:w<引脚宽>:bx<体宽>:by<体高>` | 四边引脚 |
 | `hdr:<行>x<列>` | 2.54mm 通孔排针 |
+| `fp:<名字>` | 自定义封装，用 `fp` 行逐 pad 定义 |
+
+库里的四类封装覆盖不了模块和连接器——ESP32-WROOM 是 38 个 1.27 间距的焊盘，USB-C 是 0.5 间距双排加四个固定脚，SOT-223 的散热片比三个引脚都宽。这些用 `fp` 逐 pad 写：
+
+```
+fp esp32 -9.000 -10.795 1.7 0.9      # 名字 相对 x y 宽 高 [round]
+fp esp32 -9.000 -9.525 1.7 0.9
+...
+part U1 ESP32-WROOM-32 fp:esp32 @ 35 17
+```
+
+pad 按出现顺序自动编号 1..n，和 datasheet 的阅读顺序一致；坐标相对封装原点，可正可负。安装孔用单独一行，不进 BOM：
+
+```
+hole 4 4 3.2                         # NPTH，0.5–12mm
+```
 
 封装是**算出来的**，不是查库：输入参数按 IPC-7351 现算 land pattern，六种封装对 `kicad-footprints` 8.0.9 逐脚比对，最大偏差 0.000 mm。系数怎么反推的写在 [docs/design-notes.md](docs/design-notes.md)。
 
@@ -241,6 +257,26 @@ drc       0 violations, 0 unconnected
 
 需要 Java 17 + freerouting + Xvfb。两个坑：DSN 不能带铺铜（布线器不碰 plane，GND 会整片不布），freerouting 1.9 需要真 Xvfb（`-headless` 会崩在 `getScreenSize`）。
 
+## 样板
+
+三块板，从入门到难，都能一条命令跑完：
+
+| 板 | 网表 | 规模 | 看点 |
+|---|---|---|---|
+| LED 流水灯 | `examples/chaser.nl` | 28 器件 / 76 pad / 26 net，85×55 | 555 + CD4017，十路 LED 排成一行，手摆坐标 |
+| ESP32 开发板 | `examples/esp32dev.nl` | 27 器件 / 156 pad / 16 net，70×45 | `fp` 自定义 38 脚模块、USB-C、SOT-223、轻触开关 |
+| 传感器节点 | `examples/node.nl` | 32 器件 / 124 pad / 26 net，100×75 | QFP-48 主控 + 多页原理图 |
+
+![流水灯](docs/chaser_board.png)
+
+*LED 流水灯：上半区时基与计数器，下半区一排限流电阻对齐一排 LED，四角 M3 安装孔。*
+
+![ESP32 开发板](docs/esp32_board.png)
+
+*ESP32 开发板：模块 38 pad 分列两侧，USB-C 落在底边中间，AMS1117 与两颗轻触开关在右下。*
+
+三块板的坐标都是手写的。自动布局能把器件摆进板框、不重叠、DRC 干净，但摆出来是按位号排序的两条直线——能过检查，不像人做的板。流水灯这类"器件成组"的板，手写 28 行坐标比调布局算法快。
+
 ## 端到端案例
 
 ![布线后的板](docs/node_board.png)
@@ -286,7 +322,7 @@ Agent 不需要点鼠标，它需要能调的函数。`pcbk mcp` 起 stdio JSON-
 | MCP schema | 3097 字节 / 约 860 token |
 | 样板板 | 8 器件 / 26 焊盘 / 8 网络，3.6 ms |
 | 端到端 | 32 器件 / 124 焊盘 / 26 网络，100×75mm，约 90 ms（含自算铺铜） |
-| 确定性 | 同输入两次构建 sha256 一致（`94684616999c48be…`） |
+| 确定性 | 同输入两次构建 sha256 一致（`fb75b246f8907ea2…`） |
 | 测试 | `cargo test` 52 项全绿 |
 | 自检 | `selfcheck.sh` 9 组，不需要 KiCad |
 | 官方对账 | KiCad 8.0.9 DRC 0 违规 0 未布线 |

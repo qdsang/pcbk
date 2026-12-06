@@ -27,9 +27,42 @@ pub fn to_svg(b: &PlacedBoard, scale: f64) -> String {
 
     // board substrate
     s.push_str(&format!(
-        "<rect x=\"0\" y=\"0\" width=\"{}\" height=\"{}\" rx=\"1.5\" fill=\"#0f4d3a\" stroke=\"#2ea043\" stroke-width=\"0.1\"/>\n",
-        fmt_num(b.board.width), fmt_num(b.board.height)
+        "<rect x=\"0\" y=\"0\" width=\"{}\" height=\"{}\" rx=\"{}\" fill=\"#0b3b2b\" stroke=\"#2ea043\" stroke-width=\"0.1\"/>\n",
+        fmt_num(b.board.width), fmt_num(b.board.height), fmt_num(b.board.corner_r)
     ));
+
+    // pour fill, slightly lighter than the substrate so the plane reads as
+    // copper under mask rather than as empty board
+    let mut plane = String::new();
+    // Prefer what the file says it filled; a board straight out of `build` has
+    // no fill yet, so compute the same rings the writer would have.
+    let (top, bottom) = if b.copper_top.is_empty() && b.copper_bottom.is_empty() {
+        match &b.pour {
+            Some(p) => (crate::fill::fill(b, p, false), crate::fill::fill(b, p, true)),
+            None => (Vec::new(), Vec::new()),
+        }
+    } else {
+        (b.copper_top.clone(), b.copper_bottom.clone())
+    };
+    // The plane stops 0.5 mm short of the edge, and on a 0.1 mm grid that
+    // offset turns into a visible staircase along the rounded corners. A band
+    // of substrate in the exact board shape covers it: it hides only the
+    // sliver that is genuinely bare board.
+    s.push_str(&format!(
+        "<rect x=\"0\" y=\"0\" width=\"{}\" height=\"{}\" rx=\"{}\" fill=\"none\" stroke=\"#0b3b2b\" stroke-width=\"0.95\"/>\n",
+        fmt_num(b.board.width), fmt_num(b.board.height), fmt_num(b.board.corner_r)
+    ));
+    for ring in bottom.iter().chain(top.iter()) {
+        plane.push_str("<path d=\"M");
+        for (i, (x, y)) in ring.iter().enumerate() {
+            if i > 0 {
+                plane.push('L');
+            }
+            plane.push_str(&format!("{} {}", fmt_num(*x), fmt_num(*y)));
+        }
+        plane.push_str("Z\" fill=\"#17624a\"/>\n");
+    }
+    s.push_str(&plane);
 
     // copper tracks: back layer first, so front copper reads on top
     for t in &b.tracks {
@@ -37,7 +70,7 @@ pub fn to_svg(b: &PlacedBoard, scale: f64) -> String {
             continue;
         }
         s.push_str(&format!(
-            "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"#1f6feb\" stroke-width=\"{}\" stroke-linecap=\"round\" opacity=\"0.55\"/>\n",
+            "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"#1f6feb\" stroke-width=\"{}\" stroke-linecap=\"round\" opacity=\"0.5\"/>\n",
             fmt_num(t.x1), fmt_num(t.y1), fmt_num(t.x2), fmt_num(t.y2), fmt_num(t.width)
         ));
     }
@@ -99,6 +132,36 @@ pub fn to_svg(b: &PlacedBoard, scale: f64) -> String {
         s.push_str(&format!(
             "<circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"#0d1117\"/>\n",
             fmt_num(v.x), fmt_num(v.y), fmt_num(v.drill / 2.0)
+        ));
+    }
+
+    // Mounting holes: paint the keep-out ring in substrate colour first. The
+    // fill works on a 0.2 mm grid, so the hole's clearance comes out with
+    // stair-stepped edges; a circle of the same radius hides that without
+    // hiding anything real, because nothing is routed inside a keep-out.
+    for h in &b.holes {
+        s.push_str(&format!(
+            "<circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"#0b3b2b\"/>\n",
+            fmt_num(h.x), fmt_num(h.y), fmt_num(h.d / 2.0 + 0.45)
+        ));
+    }
+
+    // NPTH mounting holes: bare board, no annular ring
+    for h in &b.holes {
+        s.push_str(&format!(
+            "<circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"#0d1117\" stroke=\"#3b4a44\" stroke-width=\"0.06\"/>\n",
+            fmt_num(h.x), fmt_num(h.y), fmt_num(h.d / 2.0)
+        ));
+    }
+
+    // silkscreen outline around each part, so a board reads as assembled
+    // parts rather than as a field of pads
+    for fp in &b.footprints {
+        let (x0, y0, x1, y1) = fp.pad_bbox();
+        let (x0, y0, x1, y1) = (x0 - 0.25, y0 - 0.25, x1 + 0.25, y1 + 0.25);
+        s.push_str(&format!(
+            "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"none\" stroke=\"#c9d1d9\" stroke-width=\"0.12\" stroke-opacity=\"0.45\"/>\n",
+            fmt_num(x0), fmt_num(y0), fmt_num(x1 - x0), fmt_num(y1 - y0)
         ));
     }
 

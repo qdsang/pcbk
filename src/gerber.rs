@@ -466,20 +466,31 @@ pub fn layer_file_with(pcb: &PlacedBoard, layer: Layer, opts: &Opts) -> String {
 
 /// Excellon drill file, decimal millimetres.
 pub fn drill(pcb: &PlacedBoard) -> String {
-    // group holes by diameter, stable order
-    let mut tools: BTreeMap<u64, (usize, f64)> = BTreeMap::new();
-    let mut next = 1usize;
+    // Every hole on the board: plated pads first, then NPTH mounting holes.
+    // One file, because a board house bills per hole either way and a single
+    // file keeps the "seven Gerbers + one drill" output set stable.
+    let mut pts: Vec<(f64, f64, f64)> = Vec::new();
     for fp in &pcb.footprints {
         for p in &fp.pads {
             if let Some(d) = p.drill {
-                let k = (d * 1000.0).round() as u64;
-                tools.entry(k).or_insert_with(|| {
-                    let t = (next, d);
-                    next += 1;
-                    t
-                });
+                pts.push((p.x, p.y, d));
             }
         }
+    }
+    for h in &pcb.holes {
+        pts.push((h.x, h.y, h.d));
+    }
+
+    // group holes by diameter, stable order
+    let mut tools: BTreeMap<u64, (usize, f64)> = BTreeMap::new();
+    let mut next = 1usize;
+    for (_, _, d) in &pts {
+        let k = (d * 1000.0).round() as u64;
+        tools.entry(k).or_insert_with(|| {
+            let t = (next, *d);
+            next += 1;
+            t
+        });
     }
 
     let mut s = String::new();
@@ -497,13 +508,9 @@ pub fn drill(pcb: &PlacedBoard) -> String {
 
     for (k, (t, _)) in &tools {
         s.push_str(&format!("T{}\n", t));
-        for fp in &pcb.footprints {
-            for p in &fp.pads {
-                if let Some(d) = p.drill {
-                    if ((d * 1000.0).round() as u64) == *k {
-                        s.push_str(&format!("X{:.3}Y{:.3}\n", p.x, -p.y));
-                    }
-                }
+        for (x, y, d) in &pts {
+            if ((d * 1000.0).round() as u64) == *k {
+                s.push_str(&format!("X{:.3}Y{:.3}\n", x, -y));
             }
         }
     }

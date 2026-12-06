@@ -11,7 +11,7 @@
 //! net GND U1.4 R1.2 C1.2
 //! ```
 
-use crate::footprint::{parse_spec, FootprintSpec, Layer};
+use crate::footprint::{parse_spec, FootprintSpec, Layer, Pad, PadShape};
 
 /// Upper bound on board size, in mm. The pour fills a 0.2 mm grid, so area
 /// turns directly into memory: 1200 mm square is ~3.6e7 cells per layer. Past
@@ -61,6 +61,16 @@ pub struct TitleBlock {
 }
 
 #[derive(Debug, Clone)]
+/// A non-plated hole: mounting pillar, alignment pin, strain relief.
+/// Kept out of `parts` on purpose — it has no reference, no value, and must
+/// never show up in a BOM or a pick-and-place file.
+pub struct Hole {
+    pub x: f64,
+    pub y: f64,
+    pub d: f64,
+}
+
+#[derive(Debug, Clone)]
 pub struct Netlist {
     pub board: BoardSpec,
     pub parts: Vec<Part>,
@@ -70,6 +80,8 @@ pub struct Netlist {
     /// `pin <ref>.<n> <name>` — optional pin names, schematic only.
     pub pin_names: std::collections::BTreeMap<(String, String), String>,
     pub title: TitleBlock,
+    /// `hole <x> <y> <d>` — NPTH, one entry per hole.
+    pub holes: Vec<Hole>,
 }
 
 /// Raw pour request, resolved to a net index later (the net table is only
@@ -120,6 +132,11 @@ pub fn parse_netlist(src: &str) -> Result<Netlist, String> {
     let mut pin_names: std::collections::BTreeMap<(String, String), String> =
         std::collections::BTreeMap::new();
     let mut title = TitleBlock::default();
+    let mut holes: Vec<Hole> = Vec::new();
+    // `fp <name> ...` builds a footprint pad by pad, for parts no parametric
+    // generator can express (module land patterns, card-edge fingers, ...).
+    let mut fpd: std::collections::HashMap<String, Vec<Pad>> =
+        std::collections::HashMap::new();
     // (ref, pin) -> net name, to catch a pad claimed by two nets
     let mut pin_owner: std::collections::HashMap<(String, String), String> =
         std::collections::HashMap::new();
@@ -205,11 +222,73 @@ pub fn parse_netlist(src: &str) -> Result<Netlist, String> {
                 }
                 pin_names.insert((r.to_string(), p.to_string()), toks[2..].join(" "));
             }
+            "fp" => {
+                // fp <name> <x> <y> <w> <h> [round]
+                // Pads are numbered 1..n in the order they appear, so the
+                // definition reads top-left to bottom-right like a datasheet.
+                if toks.len() < 6 {
+                    return Err(err("fp needs `<name> <x> <y> <w> <h> [round]`"));
+                }
+                let name = toks[1].to_string();
+                let num = |t: &str, what: &str| -> Result<f64, String> {
+                    t.parse::<f64>()
+                        .map_err(|_| err(&format!("bad pad {} `{}`", what, t)))
+                        .and_then(|v| {
+                            if v.is_finite() && v > 0.0 {
+                                Ok(v)
+                            } else {
+                                Err(err(&format!("pad {} must be > 0, got {}", what, v)))
+                            }
+                        })
+                };
+                let x = toks[2].parse::<f64>().map_err(|_| err("bad pad x"))?;
+                let y = toks[3].parse::<f64>().map_err(|_| err("bad pad y"))?;
+                let w = num(toks[4], "width")?;
+                let h = num(toks[5], "height")?;
+                let shape = if toks.get(6).copied() == Some("round") {
+                    PadShape::Circle
+                } else {
+                    PadShape::RoundRect
+                };
+                let entry = fpd.entry(name).or_default();
+                if entry.len() >= 256 {
+                    return Err(err("a custom footprint cannot exceed 256 pads"));
+                }
+                entry.push(Pad {
+                    number: format!("{}", entry.len() + 1),
+                    x,
+                    y,
+                    w,
+                    h,
+                    shape,
+                    drill: None,
+                });
+            }
+            "hole" => {
+                if toks.len() < 4 {
+                    return Err(err("hole needs `<x> <y> <diameter>`"));
+                }
+                let x = toks[1].parse().map_err(|_| err("bad hole x"))?;
+                let y = toks[2].parse().map_err(|_| err("bad hole y"))?;
+                let d: f64 = toks[3].parse().map_err(|_| err("bad hole diameter"))?;
+                if !(d >= 0.5 && d <= 12.0) {
+                    return Err(err(&format!("hole diameter must be 0.5 ..= 12 mm, got {}", d)));
+                }
+                holes.push(Hole { x, y, d });
+            }
             "part" => {
                 if toks.len() < 4 {
                     return Err(err("part needs `<ref> <value> <footprint>`"));
                 }
-                let spec = parse_spec(toks[3]).map_err(|e| err(&e))?;
+                let spec = match toks[3].strip_prefix("fp:") {
+                    Some(name) => {
+                        let pads = fpd.get(name).ok_or_else(|| {
+                            err(&format!("unknown custom footprint `{}` (no `fp {}` line)", name, name))
+                        })?;
+                        FootprintSpec::Custom { name: name.to_string(), pads: pads.clone() }
+                    }
+                    None => parse_spec(toks[3]).map_err(|e| err(&e))?,
+                };
                 let (mut x, mut y, mut rot, mut placed) = (0.0, 0.0, 0.0, false);
                 if let Some(at) = toks.iter().position(|t| *t == "@") {
                     if toks.len() < at + 3 {
@@ -303,7 +382,7 @@ pub fn parse_netlist(src: &str) -> Result<Netlist, String> {
             ));
         }
     }
-    let mut nl = Netlist { board, parts, nets, pour, pin_names, title };
+    let mut nl = Netlist { board, parts, nets, pour, pin_names, title, holes };
     auto_place(&mut nl);
     Ok(nl)
 }

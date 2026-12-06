@@ -89,6 +89,13 @@ pub struct PlacedBoard {
     /// index 0 is always the empty net
     pub nets: Vec<String>,
     pub footprints: Vec<PlacedFp>,
+    /// NPTH holes as `(x, y, diameter)`, in board coordinates.
+    pub holes: Vec<crate::model::Hole>,
+    /// Region a renderer can shade without re-running the fill: the copper the
+    /// pour actually ended up with, read back from `filled_polygon`. Empty for
+    /// a board straight out of `build`, which has an outline but no fill yet.
+    pub copper_top: Vec<Vec<(f64, f64)>>,
+    pub copper_bottom: Vec<Vec<(f64, f64)>>,
 }
 
 impl PlacedBoard {
@@ -104,7 +111,9 @@ fn rotate(x: f64, y: f64, deg: f64) -> (f64, f64) {
     if deg == 0.0 {
         return (x, y);
     }
-    let r = deg.to_radians();
+    // KiCad's board frame has Y pointing down, so a positive footprint angle
+    // turns clockwise on screen: negate before the usual CCW rotation.
+    let r = (-deg).to_radians();
     let (s, c) = (r.sin(), r.cos());
     (x * c - y * s, x * s + y * c)
 }
@@ -165,7 +174,11 @@ pub fn from_netlist(nl: &Netlist) -> PlacedBoard {
         }
     });
 
-    PlacedBoard { board: nl.board.clone(), nets, footprints, pour, tracks: Vec::new(), vias: Vec::new() }
+    PlacedBoard {
+        board: nl.board.clone(), nets, footprints, pour,
+        tracks: Vec::new(), vias: Vec::new(), holes: nl.holes.clone(),
+        copper_top: Vec::new(), copper_bottom: Vec::new(),
+    }
 }
 
 // ---------------------------------------------------------------- writing
@@ -261,8 +274,27 @@ pub fn to_kicad_pcb_with(b: &PlacedBoard, mask_clearance: f64) -> String {
             fmt_num(bbox_x1 - fp.x), fmt_num(bbox_y1 - fp.y)
         ));
         for pad in &fp.pads {
-            write_pad_net(pad, (fp.x, fp.y), &b.nets, &mut o);
+            write_pad_net_rot(pad, (fp.x, fp.y), fp.rot, &b.nets, &mut o);
         }
+        o.push_str("  )\n");
+    }
+
+    // NPTH mounting holes. Not a footprint in the netlist sense — no net, no
+    // reference, absent from BOM/POS — but KiCad needs a real pad to know it
+    // must not put copper there.
+    for (i, h) in b.holes.iter().enumerate() {
+        o.push_str(&format!(
+            "  (footprint \"pcbk:HOLE_{:.2}mm\"\n    (layer \"F.Cu\")\n    (at {} {})\n    (attr through_hole)\n",
+            h.d, fmt_num(h.x), fmt_num(h.y)
+        ));
+        o.push_str(&format!(
+            "    (property \"Reference\" \"H{}\" (at 0 {:.3} 0) (layer \"F.Fab\") (effects (font (size 1 1) (thickness 0.15)) (hide yes)))\n",
+            i + 1, -(h.d / 2.0 + 1.2)
+        ));
+        o.push_str(&format!(
+            "    (pad \"\" np_thru_hole circle (at 0 0) (size {} {}) (drill {}) (layers \"*.Cu\" \"*.Mask\"))\n",
+            fmt_num(h.d), fmt_num(h.d), fmt_num(h.d)
+        ));
         o.push_str("  )\n");
     }
 
@@ -349,13 +381,21 @@ pub fn to_kicad_pcb_with(b: &PlacedBoard, mask_clearance: f64) -> String {
 }
 
 fn write_pad_net(p: &AbsPad, origin: (f64, f64), nets: &[String], out: &mut String) {
+    write_pad_net_rot(p, origin, 0.0, nets, out)
+}
+
+/// Pads are stored in board coordinates, but KiCad stores them in footprint
+/// coordinates and applies `(at x y rot)` itself. Undo the rotation on the way
+/// out or a rotated part comes back turned twice.
+fn write_pad_net_rot(p: &AbsPad, origin: (f64, f64), rot: f64, nets: &[String], out: &mut String) {
     let (ox, oy) = origin;
+    let (lx, ly) = rotate(p.x - ox, p.y - oy, -rot);
     out.push_str("    (pad ");
     out.push_str(&format!("\"{}\" ", p.number));
     match p.drill {
         Some(d) => {
             out.push_str(&format!("thru_hole {} ", pad_shape_str(p.shape)));
-            out.push_str(&format!("(at {} {}) ", fmt_num(p.x - ox), fmt_num(p.y - oy)));
+            out.push_str(&format!("(at {} {}) ", fmt_num(lx), fmt_num(ly)));
             out.push_str(&format!("(size {} {}) ", fmt_num(p.w), fmt_num(p.h)));
             out.push_str(&format!("(drill {}) ", fmt_num(d)));
             out.push_str("(layers \"*.Cu\" \"*.Mask\") ");
@@ -366,7 +406,7 @@ fn write_pad_net(p: &AbsPad, origin: (f64, f64), nets: &[String], out: &mut Stri
         }
         None => {
             out.push_str(&format!("smd {} ", pad_shape_str(p.shape)));
-            out.push_str(&format!("(at {} {}) ", fmt_num(p.x - ox), fmt_num(p.y - oy)));
+            out.push_str(&format!("(at {} {}) ", fmt_num(lx), fmt_num(ly)));
             out.push_str(&format!("(size {} {}) ", fmt_num(p.w), fmt_num(p.h)));
             out.push_str("(layers \"F.Cu\" \"F.Paste\" \"F.Mask\") ");
             if p.shape == PadShape::RoundRect {
@@ -411,6 +451,7 @@ pub fn parse_board(src: &str) -> Result<PlacedBoard, String> {
         .unwrap_or(1.6);
 
     let mut footprints = Vec::new();
+    let mut holes: Vec<crate::model::Hole> = Vec::new();
     for fp in root.children("footprint").into_iter().chain(root.children("module")) {
         let lib_name = fp.arg_str(1).unwrap_or("unknown").to_string();
         let layer = match fp
@@ -445,6 +486,7 @@ pub fn parse_board(src: &str) -> Result<PlacedBoard, String> {
         }
 
         let mut pads = Vec::new();
+        let mut npth: Option<crate::model::Hole> = None;
         for p in fp.children("pad") {
             let number = p.arg_str(1).unwrap_or("").to_string();
             let shape = match p.arg_str(3).unwrap_or("rect") {
@@ -457,6 +499,17 @@ pub fn parse_board(src: &str) -> Result<PlacedBoard, String> {
             let px = pat.and_then(|a| a.arg_f64(1)).unwrap_or(0.0);
             let py = pat.and_then(|a| a.arg_f64(2)).unwrap_or(0.0);
             let (dx, dy) = rotate(px, py, rot);
+            // A non-plated hole is a machining instruction, not copper: keep it
+            // out of `pads` so DRC does not clear space around it like a pad,
+            // and carry it on the board instead.
+            if p.arg_str(2) == Some("np_thru_hole") {
+                let d = p
+                    .child("drill")
+                    .and_then(|x| x.arg_f64(1))
+                    .or_else(|| p.child("size").and_then(|x| x.arg_f64(1)))
+                    .unwrap_or(0.0);
+                npth = Some(crate::model::Hole { x: x + dx, y: y + dy, d });
+            }
             let size = p.child("size");
             let w = size.and_then(|s| s.arg_f64(1)).unwrap_or(0.0);
             let h = size.and_then(|s| s.arg_f64(2)).unwrap_or(0.0);
@@ -477,6 +530,10 @@ pub fn parse_board(src: &str) -> Result<PlacedBoard, String> {
                 drill,
                 net,
             });
+        }
+        if let Some(hole) = npth {
+            holes.push(hole);
+            continue;
         }
         footprints.push(PlacedFp { reference, value, lib_name, x, y, rot, layer, pads });
     }
@@ -523,6 +580,23 @@ pub fn parse_board(src: &str) -> Result<PlacedBoard, String> {
     }
 
     let pour = parse_zone(&root, &nets);
+    // Whatever the pour filled with, both layers, so `svg` can show the plane
+    // without recomputing it and disagreeing with the file on disk.
+    let (mut copper_top, mut copper_bottom) = (Vec::new(), Vec::new());
+    for z in root.children("zone") {
+        for fp in z.children("filled_polygon") {
+            let back = fp.child("layer").and_then(|l| l.arg_str(1)) == Some("B.Cu");
+            let Some(pts) = fp.child("pts") else { continue };
+            let ring: Vec<(f64, f64)> = pts
+                .children("xy")
+                .iter()
+                .filter_map(|p| Some((p.arg_f64(1)?, p.arg_f64(2)?)))
+                .collect();
+            if ring.len() >= 3 {
+                if back { copper_bottom.push(ring) } else { copper_top.push(ring) }
+            }
+        }
+    }
 
     let mut tracks = Vec::new();
     for t in root.children("segment") {
@@ -555,6 +629,9 @@ pub fn parse_board(src: &str) -> Result<PlacedBoard, String> {
         footprints,
         tracks,
         vias,
+        holes,
+        copper_top,
+        copper_bottom,
     })
 }
 
