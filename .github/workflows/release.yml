@@ -104,6 +104,8 @@ jobs:
     needs: [unix, windows]
     runs-on: ubuntu-latest
     steps:
+      # 需要工作区里的 RELEASE_NOTES.md，下面 gh release edit 用它写正文
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dist
