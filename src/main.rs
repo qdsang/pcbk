@@ -218,6 +218,7 @@ fn cmd_import_ses(args: &[String]) -> ExitCode {
     for note in &unclosed {
         eprintln!("  warning   {note}");
     }
+    let stitched_gnd = stitch::gnd_vias(&mut placed);
     let txt = board::to_kicad_pcb(&placed);
     if let Err(e) = write_out(&out, &txt) {
         eprintln!("import-ses: write {}: {}", out, e);
@@ -229,11 +230,12 @@ fn cmd_import_ses(args: &[String]) -> ExitCode {
         0
     };
     println!(
-        "  import    {} tracks (+{} bridged), {} vias (+{} stitched), {} fill polygons -> {}  ({:.1} ms)",
+        "  import    {} tracks (+{} bridged), {} vias (+{} stitched, +{} gnd), {} fill polygons -> {}  ({:.1} ms)",
         placed.tracks.len(),
         bridged,
         placed.vias.len(),
         stitched,
+        stitched_gnd,
         fill,
         out,
         t0.elapsed().as_secs_f64() * 1000.0

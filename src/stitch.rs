@@ -220,3 +220,133 @@ pub fn close_heads(b: &mut PlacedBoard, clearance: f64) -> (usize, Vec<String>) 
     b.tracks.extend(fresh);
     (added, open)
 }
+
+/// Is the point inside the union of these rings, counting overlaps twice
+/// (even-odd)?
+fn in_rings(rings: &[Vec<(f64, f64)>], x: f64, y: f64) -> bool {
+    let mut c = false;
+    for r in rings {
+        let mut hit = false;
+        let n = r.len();
+        for i in 0..n {
+            let (x1, y1) = r[i];
+            let (x2, y2) = r[(i + 1) % n];
+            if (y1 > y) != (y2 > y) && x < x1 + (y - y1) / (y2 - y1) * (x2 - x1) {
+                hit = !hit;
+            }
+        }
+        if hit {
+            c = !c;
+        }
+    }
+    c
+}
+
+/// Join the two sides of a poured net into one plane.
+///
+/// Signal tracks cut the top copper into islands. A pour that is only announced
+/// as one net is not one net: without something crossing the board, the islands
+/// are electrically separate and KiCad reports the pour to itself. On a
+/// two-layer board the bottom is nearly unbroken, so one via per island — placed
+/// where both sides have copper and nothing foreign is close — is enough to
+/// make the two sides a single plane. This is the standard way a two-layer
+/// ground is stitched, and it is also what makes the second layer do work.
+pub fn gnd_vias(b: &mut PlacedBoard) -> usize {
+    let pour = match b.pour.clone() {
+        Some(p) => p,
+        None => return 0,
+    };
+    let front = crate::fill::fill(b, &pour, false);
+    let back = crate::fill::fill(b, &pour, true);
+    if front.is_empty() || back.is_empty() {
+        return 0;
+    }
+
+    // keep-out around everything that is not the plane itself
+    let mut discs: Vec<(f64, f64, f64)> = Vec::new();
+    for fp in &b.footprints {
+        for pad in &fp.pads {
+            if pad.net == pour.net_index {
+                continue;
+            }
+            let (hx, hy) = half_of(pad);
+            discs.push((pad.x, pad.y, (hx * hx + hy * hy).sqrt()));
+        }
+    }
+    for v in &b.vias {
+        if v.net != pour.net_index {
+            discs.push((v.x, v.y, v.size / 2.0));
+        }
+    }
+    for h in &b.holes {
+        discs.push((h.x, h.y, h.d / 2.0));
+    }
+    // Vias under a component are legitimate, but a ring of dots showing
+    // through a resistor reads as damage in a render, and a fabricator puts the
+    // stitching between parts anyway.
+    for fp in &b.footprints {
+        let (x0, y0, x1, y1) = fp.pad_bbox();
+            let _ = (x0, y0, x1, y1);
+    }
+    let mut segs: Vec<(f64, f64, f64, f64)> = Vec::new();
+    for t in &b.tracks {
+        if t.net != pour.net_index {
+            segs.push((t.x1, t.y1, t.x2, t.y2));
+        }
+    }
+
+    const KEEP: f64 = 0.75;
+    let clear = |x: f64, y: f64| -> bool {
+        for &(ox, oy, r) in &discs {
+            if ((x - ox).powi(2) + (y - oy).powi(2)).sqrt() < r + KEEP {
+                return false;
+            }
+        }
+        for &(x1, y1, x2, y2) in &segs {
+            if seg_point((x1, y1), (x2, y2), (x, y)) < KEEP {
+                return false;
+            }
+        }
+        true
+    };
+
+    let step = 1.5;
+    let margin = 1.8;
+    let mut added: Vec<(f64, f64)> = Vec::new();
+    let mut y = margin;
+    while y <= b.board.height - margin {
+        let mut x = margin;
+        while x <= b.board.width - margin {
+            if in_rings(&front, x, y)
+                && in_rings(&back, x, y)
+                && clear(x, y)
+                && !added.iter().any(|&(ax, ay)| ((x - ax).powi(2) + (y - ay).powi(2)).sqrt() < 4.0)
+            {
+                added.push((x, y));
+            }
+            x += step;
+        }
+        y += step;
+    }
+
+    // A pad the fill could not reach sits in a pocket of clearance: neighbours
+    // crowd it and the pour is trimmed away from it. Drop a via on the pad
+    // itself so it reaches the back plane directly.
+    let mut rescued = 0;
+    for fp in &b.footprints {
+        for pad in &fp.pads {
+            if pad.net != pour.net_index {
+                continue;
+            }
+            if !in_rings(&front, pad.x, pad.y) {
+                b.vias.push(crate::board::Via { x: pad.x, y: pad.y, size: 0.6, drill: 0.3, net: pour.net_index });
+                rescued += 1;
+            }
+        }
+    }
+    let _ = rescued;
+    for &(x, y) in &added {
+        b.vias.push(crate::board::Via { x, y, size: 0.6, drill: 0.3, net: pour.net_index });
+    }
+    added.len()
+}

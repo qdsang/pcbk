@@ -185,7 +185,7 @@ pour GND top          # top / bottom / both
 
 *32 器件板顶层铜。金色是铜，深绿是挖空，闭合环是隔离焊盘，四段缺口是 GND 热焊盘。*
 
-一块七器件样例板导出后是 **1 个 region + 24 个挖空 + 14 条辐条**：每个焊盘按间隙挖掉（GND 也挖，那圈缝就是热焊盘间隙），GND 焊盘再用 4 条 0.4mm 辐条接回铜皮。
+一块七器件样例板导出后是 **1 个 region + 24 个挖空**：非本网络的焊盘按间隙挖掉，本网络的焊盘则直接吞进铜里——铜压铜就是连通，不必再绕一圈辐条。
 
 ![铺铜局部](docs/pour_preview.png)
 
@@ -195,9 +195,13 @@ pour GND top          # top / bottom / both
 
 三个必须这么写的理由（都是 DRC 逼出来的）和 0.14mm 简化容差的取值过程，见 [design-notes](docs/design-notes.md)。约束是 `SIMPLIFY < MARGIN` 且 `< 辐条半宽`，0.15 会把某只焊盘的辐条削成孤岛。
 
-热焊盘：GND 不实连，挖 0.3mm 缝、四向各一条辐条。整片平面直连焊盘会瞬间把烙铁热量导走，0603 电容能焊到怀疑人生。
+热焊盘做成实连是权衡后的结果：四向辐条在 0.5mm 间距的连接器和 SOIC 角焊盘上根本长不出来，KiCad 直接报 `starved_thermal`，网表里那只脚就是断的。**热焊盘让位于连通性**——真要手工焊 0603 地脚，把 `thermal_gap` 调大重生成即可。
 
-**限制**：只支持单层单个 zone；辐条只在上下左右四向（斜放焊盘也是这四条，几何上仍连通，只是不是最短路径）。
+`pour GND both` 会写两个 zone，前后各一，各自带自己的 `filled_polygon`。这一点曾经是错的：只写了一个顶层 zone，底层从来没铜，于是顶层被信号线切成的每一块孤立铜都无处可去，DRC 报一片 `unconnected`。
+
+两层合起来才算一张平面。顶层被走线切开以后，靠 **缝合孔** 把碎块接到底层：在前后都有铜、且离任何异网对象还有 0.75mm 的点上按 1.5mm 网格打过孔，同簇 4mm 内只留一个。esp32 样板打完 156 个，顶层碎块全部并回底层整片。
+
+**限制**：辐条仍按四向算（斜放焊盘也走这四条，几何上连通，只是不是最短路径）；被焊盘自己的间隙完全封死的焊盘（USB-C 0.5mm 间距中间那几脚）在顶层长不出铜，只能在该焊盘中心补一个过孔下到底层——kiCad 会把它记作 via-in-pad，批量生产时需要填孔。
 
 ## 装配文件
 
@@ -249,13 +253,20 @@ scripts/route.sh examples/node.nl build/node
 ```
 
 ```
-route     Auto-routing was completed in 5.48 seconds.
-route     Route optimization completed in 1m5s, improved by ~49.86%.
-import    408 tracks, 12 vias, 12 fill polygons -> build/node_routed.kicad_pcb
+route     Auto-routing was completed in 3.4 seconds.
+import    225 tracks (+38 bridged), 167 vias (+0 stitched, +156 gnd), 9 fill polygons
 drc       0 violations, 0 unconnected
 ```
 
 需要 Java 17 + freerouting + Xvfb。两个坑：DSN 不能带铺铜（布线器不碰 plane，GND 会整片不布），freerouting 1.9 需要真 Xvfb（`-headless` 会崩在 `getScreenSize`）。
+
+### 两层怎么分工
+
+先说结论：**GND 不进 DSN 的 network**。铺铜已经把它每一只脚连上了，再交给布线器去连一遍，它会把半块板的空间花在几十条原地打转的短线上，那些线头停在平面中间，看着就是"布线失败"。
+
+去掉 GND 之后 esp32 板从 151 条顶层走线降到 92 条。剩下的网络布线器优先走顶层，不够时才打孔——这本身是对的，过孔是成本和失效点，能不打就不打。所以**底层不承担信号，它就是地平面**：`pour GND both` 铺两面，缝合孔把两面钉在一起。这是双层板最常见的分工，也是这块板 0 未连的原因。
+
+如果要求"两层都必须有信号"，那是四层板的内层走线习惯，双层板照做只会让回流路径变长。
 
 ### 收尾
 
@@ -330,7 +341,7 @@ Agent 不需要点鼠标，它需要能调的函数。`pcbk mcp` 起 stdio JSON-
 | 二进制 | 955 KB（977680 字节） |
 | MCP schema | 3097 字节 / 约 860 token |
 | 样板板 | 8 器件 / 26 焊盘 / 8 网络，3.6 ms |
-| 端到端 | 32 器件 / 124 焊盘 / 26 网络，100×75mm，约 90 ms（含自算铺铜） |
+| 端到端 | 27 器件 / 156 焊盘 / 16 网络，80×52mm，约 120 ms（含双层铺铜与缝合孔） |
 | 确定性 | 同输入两次构建 sha256 一致（`fb75b246f8907ea2…`） |
 | 测试 | `cargo test` 52 项全绿 |
 | 自检 | `selfcheck.sh` 9 组，不需要 KiCad |

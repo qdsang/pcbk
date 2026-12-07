@@ -168,8 +168,13 @@ pub fn export(b: &PlacedBoard, name: &str) -> String {
 
     // network
     o.push_str("  (network\n");
+    // The poured net is not routed on purpose: the pour already connects every
+    // one of its pads, and a router asked to tie them together as well will
+    // spend the whole board on redundant stubs that end in the middle of the
+    // plane. Leaving it out is how a two-layer board is normally done.
+    let poured = b.pour.as_ref().map(|p| p.net_index);
     for (i, net) in b.nets.iter().enumerate() {
-        if i == 0 || net.is_empty() {
+        if i == 0 || net.is_empty() || Some(i) == poured {
             continue;
         }
         let mut pins = Vec::new();

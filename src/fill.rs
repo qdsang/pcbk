@@ -115,7 +115,7 @@ pub fn fill(b: &PlacedBoard, p: &Pour, back: bool) -> Vec<Vec<(f64, f64)>> {
     // obstacles: full clearance around foreign copper, thermal gap around our
     // own pads (the spokes go back in afterwards)
     let mut hard: Vec<R> = Vec::new();
-    let mut thermal: Vec<R> = Vec::new();
+    let thermal: Vec<R> = Vec::new();
     for fp in &b.footprints {
         for pad in &fp.pads {
             // surface pads only exist on the top; through holes on both
@@ -124,8 +124,12 @@ pub fn fill(b: &PlacedBoard, p: &Pour, back: bool) -> Vec<Vec<(f64, f64)>> {
             }
             let (hw, hh) = (pad.w / 2.0, pad.h / 2.0);
             if pad.net == p.net_index {
-                let g = p.thermal_gap;
-                thermal.push(R { x0: pad.x - hw - g, y0: pad.y - hh - g, x1: pad.x + hw + g, y1: pad.y + hh + g });
+                // Solid connection. A thermal relief needs four spokes, and a
+                // 0.5 mm pitch connector shell or a SOIC corner pad has no room
+                // for them: the fill ends up isolated from the pad and the net
+                // reads as open. Copper over copper of the same net is simply
+                // connected, so the pour is allowed to swallow the pad whole.
+                continue;
             } else {
                 let g = p.clearance + MARGIN;
                 hard.push(R { x0: pad.x - hw - g, y0: pad.y - hh - g, x1: pad.x + hw + g, y1: pad.y + hh + g });

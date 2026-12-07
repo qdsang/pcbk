@@ -294,7 +294,12 @@ pub fn to_kicad_pcb_with(b: &PlacedBoard, mask_clearance: f64) -> String {
                     && (q.x - pad.x).abs() < (q.w + pad.w) / 2.0 + 0.5
                     && (q.y - pad.y).abs() < (q.h + pad.h) / 2.0 + 0.5
             });
-            write_pad_net_rot(pad, (fp.x, fp.y), fp.rot, &b.nets, &mut o, crowded);
+            // The pour itself is solid everywhere (see fill.rs), so the pad has
+            // to agree with it: a pad still marked "thermal" while the copper
+            // around it is solid is what KiCad calls a starved thermal.
+            let solid = crowded
+                || b.pour.as_ref().map(|p| p.net_index == pad.net).unwrap_or(false);
+            write_pad_net_rot(pad, (fp.x, fp.y), fp.rot, &b.nets, &mut o, solid);
         }
         o.push_str("  )\n");
     }
@@ -340,8 +345,18 @@ pub fn to_kicad_pcb_with(b: &PlacedBoard, mask_clearance: f64) -> String {
     // the poured net, clearance around everything else.
     if let Some(pour) = &b.pour {
         let poly = crate::zone::outline(b, pour);
-        if poly.len() >= 3 {
-            let layer = if pour.top { "F.Cu" } else { "B.Cu" };
+        // A ``pour ... both`` used to emit one zone, on the top only: the back
+        // copper was never declared, so the second layer was bare and every
+        // island the signal tracks cut out of the top had nowhere to go. Two
+        // sides means two zones, each with its own stored copper.
+        for back in [false, true] {
+            if if back { pour.bottom } else { pour.top } == false {
+                continue;
+            }
+            if poly.len() < 3 {
+                break;
+            }
+            let layer = if back { "B.Cu" } else { "F.Cu" };
             o.push_str(&format!(
                 "  (zone\n    (net {}) (net_name \"{}\")\n    (layer \"{}\")\n    (hatch edge 0.5)\n    (connect_pads (clearance {}))\n    (min_thickness 0.25)\n    (filled_areas_thickness no)\n    (fill yes (thermal_gap {}) (thermal_bridge_width {}))\n    (polygon\n      (pts\n",
                 pour.net_index,
@@ -359,10 +374,8 @@ pub fn to_kicad_pcb_with(b: &PlacedBoard, mask_clearance: f64) -> String {
             // Copper, computed here instead of by KiCad's ZONE_FILLER. Written
             // as one polygon per merged run; KiCad draws them as stored and
             // does not refill on load.
-            let back = !pour.top && pour.bottom;
-            let layer_name = if back { "B.Cu" } else { "F.Cu" };
             for ring in crate::fill::fill(b, pour, back) {
-                o.push_str(&format!("    (filled_polygon\n      (layer \"{}\")\n      (pts\n", layer_name));
+                o.push_str(&format!("    (filled_polygon\n      (layer \"{}\")\n      (pts\n", layer));
                 for &(x, y) in &ring {
                     o.push_str(&format!("        (xy {} {})\n", fmt_num(x), fmt_num(y)));
                 }
@@ -709,8 +722,17 @@ fn circumcenter(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> Option<(f64, f64
 /// Recover a poured zone from the board file, so a board read back from disk
 /// still exports its copper.
 fn parse_zone(root: &crate::sexpr::Sexp, nets: &[String]) -> Option<crate::zone::Pour> {
-    let z = root.children("zone").into_iter().next()?;
-    let layer = z.child("layer")?.arg_str(1)?.to_string();
+    let zs = root.children("zone");
+    let z = zs.first()?;
+    // A poured net can have one zone per side; both belong to the same pour.
+    let (mut top, mut bottom) = (false, false);
+    for zz in &zs {
+        match zz.child("layer").and_then(|l| l.arg_str(1)) {
+            Some("F.Cu") => top = true,
+            Some("B.Cu") => bottom = true,
+            _ => {}
+        }
+    }
     let net_index = z.child("net").and_then(|n| n.arg_f64(1)).map(|f| f as usize).unwrap_or(0);
     let clearance = z
         .child("connect_pads")
@@ -739,8 +761,8 @@ fn parse_zone(root: &crate::sexpr::Sexp, nets: &[String]) -> Option<crate::zone:
     Some(crate::zone::Pour {
         net: nets.get(net_index).cloned().unwrap_or_else(|| "GND".into()),
         net_index,
-        top: layer.contains("F.Cu"),
-        bottom: layer.contains("B.Cu"),
+        top,
+        bottom,
         clearance,
         edge_clearance: edge,
         thermal_gap,

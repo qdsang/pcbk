@@ -121,7 +121,11 @@ out.append(parts)
 
 nets = [
     ("+5V", "J1.1 J1.2 J1.3 J1.4 U2.15 C7.1 U3.1"),
-    ("GND", "J1.5 J1.6 J1.7 J1.8 U2.1 U3.2 C1.2 C2.2 C3.2 C4.2 C5.2 C6.2 C7.2 C8.2 D1.2 D2.2 U1.14 U1.38 SW1.3 SW1.4 SW2.3 SW2.4 J2.15 J3.15"),
+    # Ground goes to the connector's four shell pads, not the 0.5 mm pitch
+    # signal row: a ground pad wedged between two signal pads cannot reach the
+    # plane on either side, and every route to it would have to squeeze through
+    # a 0.2 mm gap. The shell is the ground return on a real USB-C anyway.
+    ("GND", "J1.17 J1.18 J1.19 J1.20 U2.1 U3.2 C1.2 C2.2 C3.2 C4.2 C5.2 C6.2 C7.2 C8.2 D1.2 D2.2 U1.14 U1.38 SW1.3 SW1.4 SW2.3 SW2.4 J2.15 J3.15"),
     ("3V3", "U3.3 C1.1 C2.1 C3.1 C4.1 R1.1 R2.1 R5.1 U1.1 C8.1 J3.1"),
     ("D+", "J1.9 U2.5 R3.1"),
     ("D-", "J1.10 U2.6 R4.1"),
