@@ -23,6 +23,7 @@ MAX_PASSES=${MAX_PASSES:-100}
 
 mkdir -p "$(dirname "$OUT")"
 $BIN build "$NL" -o "$OUT.kicad_pcb"
+$BIN routability "$OUT.kicad_pcb" | tail -1
 $BIN dsn "$OUT.kicad_pcb" -o "$OUT.dsn"
 rm -f "$OUT.ses"
 

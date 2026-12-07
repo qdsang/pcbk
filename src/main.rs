@@ -19,6 +19,7 @@ mod model;
 mod outline;
 mod panel;
 mod place;
+mod routability;
 mod schematic;
 mod ses;
 mod stackup;
@@ -59,7 +60,8 @@ fn usage() -> String {
         "USAGE:",
         "  pcbk build <netlist.nl> -o <out.kicad_pcb> [--drc] [--json]",
         "  pcbk drc <file.kicad_pcb> [--json] [--clearance 0.15]
-  pcbk check <file.kicad_pcb> [--json]       # every net one piece of copper",
+  pcbk check <file.kicad_pcb> [--json]       # every net one piece of copper
+  pcbk routability <file.kicad_pcb> [--json] # can every pin leave its pad?",
         "  pcbk inspect <file.kicad_pcb> [--json]",
         "  pcbk parse <file.kicad_pcb>          # L0 syntax check only",
         "  pcbk svg <file.kicad_pcb> -o <out.svg> [--scale 10]",
@@ -109,6 +111,7 @@ fn main() -> ExitCode {
         "build" => cmd_build(&args),
         "drc" => cmd_drc(&args),
         "check" => cmd_check(&args),
+        "routability" => cmd_routability(&args),
         "inspect" => cmd_inspect(&args),
         "parse" => cmd_parse(&args),
         "svg" => cmd_svg(&args),
@@ -341,6 +344,19 @@ fn cmd_build(args: &[String]) -> ExitCode {
             text.len(),
             elapsed.as_secs_f64() * 1000.0
         );
+        // Placement quality, before any router runs. A pad with no lane out is
+        // unroutable on every layer — the first hop has to touch the pad — so
+        // it belongs here, next to the part count, not in a screenshot.
+        let rt = routability::run(&placed, 0.9, 0.15, 0.2);
+        if !rt.is_clean() {
+            eprintln!(
+                "warning: {} of {} pads have no lane out ({}); `pcbk routability {}` lists them",
+                rt.blocked.len(),
+                rt.pads,
+                rt.blocked.iter().take(3).map(|x| x.label.clone()).collect::<Vec<_>>().join(", "),
+                out
+            );
+        }
         if has_flag(args, "--drc") {
             print!("{}", drc::format_report(&report));
         }
@@ -604,6 +620,56 @@ fn cmd_stackup(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn cmd_routability(args: &[String]) -> ExitCode {
+    let Some(path) = args.get(1).filter(|a| !a.starts_with('-')) else {
+        eprintln!("routability: missing <file.kicad_pcb>");
+        return ExitCode::from(2);
+    };
+    let src = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("routability: cannot read {}: {}", path, e);
+            return ExitCode::FAILURE;
+        }
+    };
+    let b = match board::parse_board(&src) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("routability: parse failed: {}", e);
+            return ExitCode::FAILURE;
+        }
+    };
+    let escape = arg_value(args, "--escape").and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.9);
+    let clearance = arg_value(args, "--clearance").and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.15);
+    let width = arg_value(args, "--width").and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.2);
+    let r = routability::run(&b, escape, clearance, width);
+    if has_flag(args, "--json") {
+        let j = serde_json::json!({
+            "ok": r.is_clean(),
+            "pads": r.pads,
+            "blocked": r.blocked.iter().map(|x| serde_json::json!({
+                "pad": x.label, "net": x.net, "nearest": x.nearest, "gap": x.gap,
+            })).collect::<Vec<_>>(),
+        });
+        println!("{}", serde_json::to_string_pretty(&j).unwrap());
+    } else {
+        println!("routability  {} pads, escape {:.1} mm, lane {:.2} mm", r.pads, escape, clearance + width / 2.0);
+        for x in &r.blocked {
+            println!("  [walled] {:<10} {:<10} nearest {} {:.2} mm", x.label, x.net, x.nearest, x.gap);
+        }
+        if r.is_clean() {
+            println!("RESULT: ROUTABLE (every pad has at least one side with a lane)");
+        } else {
+            println!("RESULT: WALLED ({} of {} pads have no way out)", r.blocked.len(), r.pads);
+        }
+    }
+    if r.is_clean() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
+}
+
 fn cmd_inspect(args: &[String]) -> ExitCode {
     let Some(path) = args.get(1).filter(|a| !a.starts_with('-')) else {
         eprintln!("inspect: missing <file.kicad_pcb>");
@@ -710,7 +776,12 @@ fn cmd_svg(args: &[String]) -> ExitCode {
         }
     };
     let scale = arg_value(args, "--scale").and_then(|s| s.parse::<f64>().ok()).unwrap_or(10.0);
-    if let Err(e) = write_out(&out, viz::to_svg(&b, scale)) {
+    let layer = match arg_value(args, "--layer").as_deref() {
+        Some("B") | Some("b") | Some("back") => Some(true),
+        Some("F") | Some("f") | Some("front") => Some(false),
+        _ => None,
+    };
+    if let Err(e) = write_out(&out, viz::to_svg_layer(&b, scale, layer)) {
         eprintln!("svg: cannot write {}: {}", out, e);
         return ExitCode::FAILURE;
     }

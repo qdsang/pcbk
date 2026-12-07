@@ -9,6 +9,13 @@ use crate::footprint::PadShape;
 use crate::sexpr::fmt_num;
 
 pub fn to_svg(b: &PlacedBoard, scale: f64) -> String {
+    to_svg_layer(b, scale, None)
+}
+
+/// `layer`: `None` draws both sides, `Some(true)` only the back, `Some(false)`
+/// only the front. Pads and the pour stay in every view — they are the context
+/// that makes a track on one side readable.
+pub fn to_svg_layer(b: &PlacedBoard, scale: f64, layer: Option<bool>) -> String {
     let margin = 4.0;
     let w = b.board.width * scale + margin * 2.0 * scale;
     let h = b.board.height * scale + margin * 2.0 * scale;
@@ -69,6 +76,9 @@ pub fn to_svg(b: &PlacedBoard, scale: f64) -> String {
         if !t.back {
             continue;
         }
+        if layer == Some(false) {
+            continue;
+        }
         s.push_str(&format!(
             "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"#1f6feb\" stroke-width=\"{}\" stroke-linecap=\"round\" opacity=\"0.5\"/>\n",
             fmt_num(t.x1), fmt_num(t.y1), fmt_num(t.x2), fmt_num(t.y2), fmt_num(t.width)
@@ -76,6 +86,9 @@ pub fn to_svg(b: &PlacedBoard, scale: f64) -> String {
     }
     for t in &b.tracks {
         if t.back {
+            continue;
+        }
+        if layer == Some(true) {
             continue;
         }
         s.push_str(&format!(

@@ -89,14 +89,18 @@ pub fn export(b: &PlacedBoard, name: &str) -> String {
 
     // structure: layers, board edge, via, default rules
     o.push_str("  (structure\n");
-    o.push_str("    (layer F.Cu\n      (type signal)\n      (property\n        (index 0)\n      )\n    )\n");
+    // A preferred direction per layer is the cheapest way to make a routed
+    // board look drawn rather than dragged: the router still optimises length,
+    // but it prefers horizontal runs on the front and vertical on the back, so
+    // the wires gather into bundles instead of a fan of 45-degree diagonals.
+    o.push_str("    (layer F.Cu\n      (type signal)\n      (property\n        (index 0)\n      )\n      (direction horizontal)\n    )\n");
     // The back layer is a plane, not a routing layer. Declared as `signal` the
     // router happily runs tracks across it, those tracks cut the ground pour
     // into islands, and every island then needs its own via — which is how a
     // board ends up with 150 stitching holes and still reports shorted ground.
     // `power` tells the router it may drop a via here but must not lay copper
     // along it, so the plane stays whole and one via per top island is enough.
-    o.push_str("    (layer B.Cu\n      (type signal)\n      (property\n        (index 1)\n      )\n    )\n");
+    o.push_str("    (layer B.Cu\n      (type signal)\n      (property\n        (index 1)\n      )\n      (direction vertical)\n    )\n");
     // The router has no idea a bare board edge needs 0.3 mm of copper-free
     // margin, and happily runs tracks along it. Hand it a boundary inset by
     // that margin and the tracks come back legal without any post-processing.

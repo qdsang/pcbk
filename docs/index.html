@@ -402,6 +402,7 @@ net SWDIO U1.2 J1.3</pre></div>
     <div class="h2">05 / verify</div>
     <h2 class="zh">布完了，还得证明它连着</h2><h2 class="en">Routed is not connected</h2>
     <p class="sub zh">DRC 回答"两块铜是不是靠太近"，<code>pcbk check</code> 回答"一个网络是不是一整块铜"。走线停在离焊盘半空，间距合规、DRC 全绿，电气上是断路。</p>
+    <p class="sub zh"><code>pcbk routability</code> 更早一步：布线之前先问每个焊盘四个方向有没有 0.9 mm 的通道。被邻居压住的引脚，在任何层都布不出来——第一跳必须踩到焊盘。</p>
     <p class="sub en">DRC asks whether copper is too close. <code>pcbk check</code> asks whether a net is one piece. A trace ending in mid-air passes every clearance rule and is still an open circuit.</p>
 
     <div class="gallery">

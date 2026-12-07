@@ -911,3 +911,45 @@ fn the_3d_preview_is_a_polygon_drawing() {
     assert!(svg.matches("<polygon").count() > 10, "board and parts both need faces");
     assert!(svg.ends_with("</svg>\n"));
 }
+
+/// A pad with a neighbour on top of it has nowhere to route, on any layer: the
+/// first hop has to touch the pad. This is the check that turns "the router
+/// left two nets unrouted" into a placement number.
+#[test]
+fn a_pad_with_no_lane_out_is_reported_walled_in() {
+    use crate::board::{AbsPad, PlacedBoard, PlacedFp};
+    use crate::footprint::{Layer, PadShape};
+    use crate::model::BoardSpec;
+
+    let fp = |r: &str, x: f64| PlacedFp {
+        reference: r.into(),
+        value: "1k".into(),
+        lib_name: "R_0603".into(),
+        x,
+        y: 3.0,
+        rot: 0.0,
+        layer: Layer::Front,
+        pads: vec![AbsPad { number: "1".into(), x, y: 3.0, w: 1.0, h: 0.5, shape: PadShape::Rect, drill: None, net: 1 }],
+    };
+    // A 1.0 mm pad at x=0.6 has the board edge to its left and a 1.0 mm pad
+    // 0.6 mm to its right: no side is open. Its neighbour, at 1.6, can still
+    // route right — being next to a walled pad is not the same as being one.
+    let mut b = PlacedBoard {
+        board: BoardSpec { width: 6.0, height: 6.0, thickness: 1.6, corner_r: 0.0 },
+        pour: None,
+        tracks: Vec::new(),
+        vias: Vec::new(),
+        nets: vec![String::new(), "SIG".into()],
+        holes: Vec::new(),
+        copper_top: Vec::new(),
+        copper_bottom: Vec::new(),
+        footprints: vec![fp("R1", 1.0), fp("R2", 1.0)],
+    };
+    let tight = crate::routability::run(&b, 0.9, 0.15, 0.2);
+    assert_eq!(tight.blocked.len(), 2, "a pad sitting on another has four blocked sides");
+
+    b.footprints[1].pads[0].x = 4.0;
+    b.footprints[1].x = 4.0;
+    let roomy = crate::routability::run(&b, 0.9, 0.15, 0.2);
+    assert!(roomy.is_clean(), "moving the neighbour away opens the lane");
+}
