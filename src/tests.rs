@@ -869,3 +869,45 @@ fn a_net_with_no_copper_between_its_pads_reads_as_open() {
     let short = crate::connect::check(&b);
     assert_eq!(short.unrouted.len(), 1, "a track that stops short leaves the net open");
 }
+
+#[test]
+fn a_panel_repeats_the_board_and_each_copy_keeps_its_reference_set() {
+    let src = "board 30 20\npart R1 1k 0603\npart C1 100n 0603\nnet A R1.1 C1.1\n";
+    let nl = model::parse_netlist(src).unwrap();
+    let b = board::from_netlist(&nl);
+    let p = crate::panel::build(&b, 2, 2, 3.0, 5.0);
+    assert_eq!(p.footprints.len(), b.footprints.len() * 4, "four copies");
+    assert!((p.board.width - (5.0 * 2.0 + 2.0 * 30.0 + 3.0)).abs() < 1e-9);
+    assert!((p.board.height - (5.0 * 2.0 + 2.0 * 20.0 + 3.0)).abs() < 1e-9);
+    let mut refs: Vec<&str> = p.footprints.iter().map(|f| f.reference.as_str()).collect();
+    refs.sort();
+    refs.dedup();
+    assert_eq!(refs.len(), p.footprints.len(), "no duplicate reference designators");
+}
+
+#[test]
+fn the_impedance_report_finds_the_width_that_hits_fifty_ohms() {
+    let stack = crate::stackup::Stack::two_layer(1.6, 0.035);
+    let h = stack.reference_height();
+    assert!((h - 1.53).abs() < 1e-9);
+    let w = crate::stackup::width_for(|x| crate::stackup::microstrip_z0(x, h, 0.035, 4.2), 50.0, 0.02, 20.0);
+    let z = crate::stackup::microstrip_z0(w, h, 0.035, 4.2);
+    assert!((z - 50.0).abs() < 0.5, "bisection landed on {} ohms", z);
+    // a thin trace on a thick core cannot be 50 ohms
+    assert!(crate::stackup::microstrip_z0(0.2, h, 0.035, 4.2) > 90.0);
+    // and the four-layer stack brings it back to a usable width
+    let four = crate::stackup::Stack::four_layer(1.6, 0.035);
+    let w4 = crate::stackup::width_for(|x| crate::stackup::microstrip_z0(x, four.reference_height(), 0.035, 4.2), 50.0, 0.02, 20.0);
+    assert!(w4 > 0.2 && w4 < 0.6, "expected ausable width, got {}", w4);
+}
+
+#[test]
+fn the_3d_preview_is_a_polygon_drawing() {
+    let src = "board 30 20\npart R1 1k 0603\npart C1 100n 0603\nnet A R1.1 C1.1\n";
+    let nl = model::parse_netlist(src).unwrap();
+    let b = board::from_netlist(&nl);
+    let svg = crate::three_d::to_svg(&b, 2.0);
+    assert!(svg.starts_with("<svg"));
+    assert!(svg.matches("<polygon").count() > 10, "board and parts both need faces");
+    assert!(svg.ends_with("</svg>\n"));
+}

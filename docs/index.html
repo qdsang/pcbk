@@ -396,8 +396,39 @@ net SWDIO U1.2 J1.3</pre></div>
   </section>
 
   <!-- numbers -->
+
+  <!-- verify -->
+  <section id="verify">
+    <div class="h2">05 / verify</div>
+    <h2 class="zh">布完了，还得证明它连着</h2><h2 class="en">Routed is not connected</h2>
+    <p class="sub zh">DRC 回答"两块铜是不是靠太近"，<code>pcbk check</code> 回答"一个网络是不是一整块铜"。走线停在离焊盘半空，间距合规、DRC 全绿，电气上是断路。</p>
+    <p class="sub en">DRC asks whether copper is too close. <code>pcbk check</code> asks whether a net is one piece. A trace ending in mid-air passes every clearance rule and is still an open circuit.</p>
+
+    <div class="gallery">
+      <figure><img src="./esp32_fanout.png" alt="fanout corridors" loading="lazy">
+        <figcaption>1.3 mm corridors reserved before packing · 0 open</figcaption></figure>
+      <figure><img src="./esp32_fanout_routed.png" alt="routed" loading="lazy">
+        <figcaption>42/42 nets · 451 tracks · 57 vias · DRC 0</figcaption></figure>
+      <figure><img src="./esp32_3d.png" alt="3d preview" loading="lazy">
+        <figcaption>isometric · no 3D engine · one SVG</figcaption></figure>
+      <figure><img src="./esp32_panel2x2.png" alt="panel" loading="lazy">
+        <figcaption>2×2 panel · 213×153 mm · milled gaps</figcaption></figure>
+    </div>
+
+    <div class="stats" style="grid-template-columns:repeat(2,1fr)">
+      <div class="stat">
+        <div class="n">141 Ω <em>@ 0.2 mm</em></div>
+        <div class="k">两层 1.6 mm 板 · 50 Ω 要 2.9 mm 的线，不实用 / 2-layer, 50 Ω needs 2.9 mm</div>
+      </div>
+      <div class="stat">
+        <div class="n">50 Ω <em>@ 0.339 mm</em></div>
+        <div class="k">四层，地平面在顶层下 0.2 mm · 这就是四层的理由 / 4-layer, plane 0.2 mm below</div>
+      </div>
+    </div>
+  </section>
+
   <section id="numbers">
-    <div class="h2">05 / data</div>
+    <div class="h2">06 / data</div>
     <h2 class="zh">实测数字</h2><h2 class="en">Measured, not estimated</h2>
     <p class="sub zh">本机 release 构建。凡是"一致"都是逐对象比过，不是肉眼看着像。</p>
     <p class="sub en">Local release build. Where it says identical, objects were compared one by one — not eyeballed.</p>
@@ -445,7 +476,7 @@ net SWDIO U1.2 J1.3</pre></div>
 
   <!-- limits -->
   <section id="limits">
-    <div class="h2">06 / limits</div>
+    <div class="h2">07 / scope</div>
     <h2 class="zh">明确不做的事</h2><h2 class="en">Deliberately out of scope</h2>
     <p class="sub zh">边界不藏起来。做不了的写清楚，比假装能做有用。</p>
     <p class="sub en">The boundary is public. Saying what it can't do beats pretending.</p>

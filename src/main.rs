@@ -17,10 +17,13 @@ mod manufacturing;
 mod mcp;
 mod model;
 mod outline;
+mod panel;
 mod place;
 mod schematic;
 mod ses;
+mod stackup;
 mod stitch;
+mod three_d;
 mod swap;
 mod sexpr;
 mod silk_font;
@@ -109,6 +112,9 @@ fn main() -> ExitCode {
         "inspect" => cmd_inspect(&args),
         "parse" => cmd_parse(&args),
         "svg" => cmd_svg(&args),
+        "3d" => cmd_3d(&args),
+        "panel" => cmd_panel(&args),
+        "stackup" => cmd_stackup(&args),
         "lib" => cmd_lib(&args),
         "gerber" => cmd_gerber(&args),
         "sch" => cmd_sch(&args),
@@ -470,6 +476,132 @@ fn cmd_check(args: &[String]) -> ExitCode {
     } else {
         ExitCode::from(1)
     }
+}
+
+fn cmd_3d(args: &[String]) -> ExitCode {
+    let Some(path) = args.get(1).filter(|a| !a.starts_with('-')) else {
+        eprintln!("3d: missing <file.kicad_pcb>");
+        return ExitCode::from(2);
+    };
+    let out = match arg_value(args, "-o") {
+        Some(p) => p,
+        None => {
+            eprintln!("3d: missing -o <out.svg>");
+            return ExitCode::from(2);
+        }
+    };
+    let src = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("3d: cannot read {}: {}", path, e);
+            return ExitCode::FAILURE;
+        }
+    };
+    let b = match board::parse_board(&src) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("3d: parse failed: {}", e);
+            return ExitCode::FAILURE;
+        }
+    };
+    let scale = arg_value(args, "--scale").and_then(|s| s.parse::<f64>().ok()).unwrap_or(4.0);
+    match fs::write(&out, three_d::to_svg(&b, scale)) {
+        Ok(()) => {
+            println!("wrote {}", out);
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("3d: cannot write {}: {}", out, e);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn cmd_panel(args: &[String]) -> ExitCode {
+    let Some(path) = args.get(1).filter(|a| !a.starts_with('-')) else {
+        eprintln!("panel: missing <file.kicad_pcb>");
+        return ExitCode::from(2);
+    };
+    let out = match arg_value(args, "-o") {
+        Some(p) => p,
+        None => {
+            eprintln!("panel: missing -o <out.kicad_pcb>");
+            return ExitCode::from(2);
+        }
+    };
+    let src = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("panel: cannot read {}: {}", path, e);
+            return ExitCode::FAILURE;
+        }
+    };
+    let b = match board::parse_board(&src) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("panel: parse failed: {}", e);
+            return ExitCode::FAILURE;
+        }
+    };
+    let cols = arg_value(args, "--cols").and_then(|s| s.parse::<usize>().ok()).unwrap_or(2).max(1);
+    let rows = arg_value(args, "--rows").and_then(|s| s.parse::<usize>().ok()).unwrap_or(2).max(1);
+    let gap = arg_value(args, "--gap").and_then(|s| s.parse::<f64>().ok()).unwrap_or(2.0);
+    let rail = arg_value(args, "--rail").and_then(|s| s.parse::<f64>().ok()).unwrap_or(5.0);
+
+    let panel = panel::build(&b, cols, rows, gap, rail);
+    let extra = panel::inner_outlines(&b, cols, rows, gap, rail);
+    let text = panel::splice_outline(board::to_kicad_pcb(&panel), &extra);
+    match fs::write(&out, text) {
+        Ok(()) => {
+            println!(
+                "panel  {}x{} of {} x {} mm  ->  {:.1} x {:.1} mm  gap {} rail {}",
+                cols, rows, b.board.width, b.board.height, panel.board.width, panel.board.height, gap, rail
+            );
+            println!("wrote {}", out);
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("panel: cannot write {}: {}", out, e);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn cmd_stackup(args: &[String]) -> ExitCode {
+    let Some(path) = args.get(1).filter(|a| !a.starts_with('-')) else {
+        eprintln!("stackup: missing <file.kicad_pcb>");
+        return ExitCode::from(2);
+    };
+    let src = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("stackup: cannot read {}: {}", path, e);
+            return ExitCode::FAILURE;
+        }
+    };
+    let b = match board::parse_board(&src) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("stackup: parse failed: {}", e);
+            return ExitCode::FAILURE;
+        }
+    };
+    let layers = arg_value(args, "--layers").and_then(|s| s.parse::<usize>().ok()).unwrap_or(2);
+    let copper = b.board.thickness.min(1.6) * 0.0 + 0.035;
+    let stack = if layers >= 4 {
+        stackup::Stack::four_layer(b.board.thickness, copper)
+    } else {
+        stackup::Stack::two_layer(b.board.thickness, copper)
+    };
+    // the widths actually on the board, so the report is about this design
+    let mut widths: Vec<f64> = b.tracks.iter().map(|t| t.width).collect();
+    widths.sort_by(|a, c| a.partial_cmp(c).unwrap_or(std::cmp::Ordering::Equal));
+    widths.dedup_by(|a, c| (*a - *c).abs() < 0.005);
+    if widths.is_empty() {
+        widths = vec![0.2];
+    }
+    println!("{}", stackup::report(&widths, &stack, copper));
+    ExitCode::SUCCESS
 }
 
 fn cmd_inspect(args: &[String]) -> ExitCode {

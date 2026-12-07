@@ -10,7 +10,11 @@
 
 ```
 netlist.nl ──▶ 布局 ──▶ .kicad_pcb ──▶ DRC ──▶ Gerber + 钻孔 + BOM + 坐标
-                    └──▶ .kicad_sch （原理图 + ERC）
+                    │                └──▶ check  连通性：每个网络是不是一整块铜
+                    ├──▶ .kicad_sch  原理图 + ERC
+                    ├──▶ 3d          等轴测预览，一个 SVG
+                    ├──▶ panel       拼板，每块保留自己的铣槽轮廓
+                    └──▶ stackup     叠层与线宽阻抗
 ```
 
 单个二进制 955 KB，`ldd` 只有 glibc。不需要 KiCad 就能建板、查规则、出制造文件。
@@ -60,6 +64,9 @@ pcbk 只做这三件事，把渲染、拖拽、布线器全部砍掉。**它不�
 | `build <nl> -o <pcb>` | 网表 → 板文件，`--drc` 顺带自检 |
 | `drc <pcb>` | 检查任意 KiCad 板文件（包括别人画的） |
 | `check <pcb>` | 连通性：每个网络是不是一整块铜 |
+| `3d <pcb> -o <svg>` | 等轴测 3D 预览 |
+| `panel <pcb> -o <out>` | 拼板：`--cols 2 --rows 2 --gap 3 --rail 5` |
+| `stackup <pcb>` | 叠层与线宽阻抗，`--layers 2\|4` |
 | `inspect <pcb> --json` | 读板结构：尺寸、器件、焊盘数、网络 |
 | `parse <pcb>` | 只做 S-expression 语法检查 |
 | `svg <pcb> -o <svg>` | 目检渲染 |
@@ -348,6 +355,60 @@ RESULT: CONNECTED (42 nets, 0 open)
 ```
 
 `scripts/route.sh` 现在在 DRC 之后自动跑这一句，布完就能看到连通性结论。
+
+### 3D 预览
+
+3D 视图要回答的问题只有两个：这个连接器有多高，模块本体会不会碰到旁边的东西。所以不需要 3D 引擎——等轴投影 + 立方体 + 画家算法排序就够了，输出仍然是一个 SVG 文件。
+
+器件高度按封装族名取（排针 8.5 mm、USB-C 3.2、模块 2.5、SOIC 1.6、0603 0.45），本体比焊盘缩 0.12 mm，让金色焊盘从边上露出来。这里按高度分成两层绘制：先画板体，再按深度画立在上面的东西——如果混在一起按深度排序，板顶面的四角之和是整块板上最大的深度，所有器件都会被板面盖住。
+
+![等轴测 3D 预览](docs/esp32_3d.png)
+
+```
+$ pcbk 3d build/r3_routed.kicad_pcb -o out.svg --scale 3
+```
+
+### 拼板
+
+拼板不是"放大板"。每块副本保留自己的轮廓，这些内轮廓就是厂里铣掉的槽；铜箔、钻孔、器件按偏移量原样复制，不重新布局也不重新布线——拼板和它的单板只要有一处不同，就是 bug。
+
+参考号按 `_行-列` 加后缀（KiCad 不接受重复参考号，厂里也按这个后缀认"第几块"），网络不变，所以每块上的铜含义一致。
+
+```
+$ pcbk panel build/r3_routed.kicad_pcb -o panel2x2.kicad_pcb --cols 2 --rows 2 --gap 3
+panel  2x2 of 100 x 70 mm  ->  213.0 x 153.0 mm  gap 3 rail 5
+```
+
+2 × 2 拼板，板间 3 mm 铣槽、四周 5 mm 工艺边，DRC 仍然 0 违规。
+
+![2x2 拼板](docs/esp32_panel2x2.png)
+
+### 叠层与阻抗
+
+这是打样回来才会疼的那件事：1.6 mm 两层板做不出 50 Ω 的细线，因为线下面的介质就是 1.5 mm 的整块芯板。拿这条去布 USB，回来眼图就是闭的。
+
+`stackup` 按板上实际存在的线宽逐档算阻抗（IPC-2141 / Wheeler 闭式解，几个百分点以内，属估算不是场解），并反过来解出真正能到 50 Ω 的线宽：
+
+```
+$ pcbk stackup build/r3_routed.kicad_pcb
+width               Z0        vs 50Ω
+0.150            149.8          +100
+0.200            141.4           +91
+0.300            128.7           +79
+
+50 Ω single-ended: 2.888 mm wide
+```
+
+2.9 mm 的线不实用，这不是公式的问题，是叠层的问题。同样一份文件按四层算（地平面在顶层下面 0.2 mm）：
+
+```
+$ pcbk stackup build/r3_routed.kicad_pcb --layers 4
+0.200             66.6           +17
+0.300             54.0            +4
+50 Ω single-ended: 0.339 mm wide
+```
+
+0.339 mm 正是常规四层板走的宽度——这就是四层的理由，用一条曲线和一条实测宽度说清楚，比"建议四层"有用。
 
 ### 分区：`region` 和 `group`
 
