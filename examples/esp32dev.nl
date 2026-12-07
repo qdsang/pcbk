@@ -1,13 +1,13 @@
 # ESP32-WROOM-32 dev board
 #
-# 80×52mm. The module's 38 pads at 1.27 mm pitch, the USB-C receptacle, the
+# 100×70mm. The module's 38 pads at 1.27 mm pitch, the USB-C receptacle, the
 # SOT-223 regulator and the 6 mm tact switches have no built-in footprint, so
 # they are defined pad by pad with `fp`. The rest are stock 0603/0805 chips.
 #
 # Data path: USB-C VBUS -> AMS1117 -> 3V3, USB D+/D- -> CH340C -> UART0,
 # EN and IO0 pulled up with tact switches to ground for reset and boot.
 
-board 80 52 1.6 r3
+board 100 70 1.6 r3
 pour GND both
 
 title ESP32 DevKit
@@ -17,9 +17,9 @@ date 2026-12-06
 
 # ── 安装孔 ───────────────────────────────────────────────────
 hole 4 4 3.2
-hole 76 4 3.2
-hole 4 48 3.2
-hole 76 48 3.2
+hole 96 4 3.2
+hole 4 66 3.2
+hole 96 66 3.2
 
 # ── 主控：ESP32-WROOM-32，38 pad ─────────────────────────────
 fp esp32 -9.000 -10.795 1.7 0.9
@@ -102,37 +102,37 @@ fp xtal3225 -1.100 0.800 1.2 1.0
 fp xtal3225 1.100 0.800 1.2 1.0
 
 # ── 器件 ─────────────────────────────────────────────────────
-part U1 ESP32-WROOM-32 fp:esp32 @ 40.0 19.0
-part U2 CH340C          soic:16:p1.27:w7.5:l1.0 @ 16 38
-part U3 AMS1117-3.3     fp:sot223 @ 66 44
-part Y1 40MHz           fp:xtal3225 @ 28 34
-part J1 USB-C           fp:usbc @ 40 45.5
-part SW1 EN             fp:tact @ 48 35
-part SW2 BOOT           fp:tact @ 62 35
+part U1 ESP32-WROOM-32 fp:esp32 @ 50 28
+part U2 CH340C          soic:16:p1.27:w7.5:l1.0 @ 18 60
+part U3 AMS1117-3.3     fp:sot223 @ 84 63
+part Y1 40MHz           fp:xtal3225 @ 34 56
+part J1 USB-C           fp:usbc @ 44 64
+part SW1 EN             fp:tact @ 62 58
+part SW2 BOOT           fp:tact @ 76 58
 
-part R1 10k 0603 @ 26 6
-part R2 10k 0603 @ 26 14
-part R3 5k1 0603 @ 18 6
-part R4 5k1 0603 @ 18 10
-part R5 10k 0603 @ 53 14
-part R6 1k  0603 @ 61 14
-part R7 1k  0603 @ 67 20
-part R8 10k 0603 @ 24 24
+part R1 10k 0603 @ 40 56
+part R2 10k 0603 @ 44 56
+part R3 5k1 0603 @ 48 56
+part R4 5k1 0603 @ 52 56
+part R5 10k 0603 @ 68 54
+part R6 1k  0603 @ 84 54
+part R7 1k  0603 @ 90 54
+part R8 10k 0603 @ 56 56
 
-part C1 1uF  0805 @ 26 10
-part C2 100n 0603 @ 26 18
-part C3 10uF 0805 @ 53 6
-part C4 100n 0603 @ 53 10
-part C5 22p  0603 @ 18 14
-part C6 22p  0603 @ 18 18
-part C7 10uF 0805 @ 61 6
-part C8 100n 0603 @ 61 10
+part C1 1uF  0805 @ 60 48
+part C2 100n 0603 @ 64 48
+part C3 10uF 0805 @ 60 66
+part C4 100n 0603 @ 64 66
+part C5 22p  0603 @ 28 56
+part C6 22p  0603 @ 28 60
+part C7 10uF 0805 @ 92 60
+part C8 100n 0603 @ 92 65
 
-part D1 PWR  0805 @ 52 47
-part D2 STAT 0805 @ 56 47
+part D1 PWR  0805 @ 70 66
+part D2 STAT 0805 @ 76 66
 
-part J2 1x15 hdr:1x15 @ 7 26 90
-part J3 1x15 hdr:1x15 @ 73 26 90
+part J2 1x15 hdr:1x15 @ 9 33 90
+part J3 1x15 hdr:1x15 @ 91 33 90
 
 net +5V J1.1 J1.2 J1.3 J1.4 U2.15 C7.1 U3.1
 net GND J1.17 J1.18 J1.19 J1.20 U2.1 U3.2 C1.2 C2.2 C3.2 C4.2 C5.2 C6.2 C7.2 C8.2 D1.2 D2.2 U1.14 U1.38 SW1.3 SW1.4 SW2.3 SW2.4 J2.15 J3.15
@@ -150,4 +150,30 @@ net PWR_LED R5.2 D1.1
 net STAT R6.1 U1.4
 net STAT_LED R6.2 D2.1
 net IO2 R7.1 U1.24
+net GPIO3 U1.3 J2.1
+net GPIO5 U1.5 J2.2
+net GPIO6 U1.6 J2.4
+net GPIO7 U1.7 J2.5
+net GPIO8 U1.8 J2.6
+net GPIO9 U1.9 J2.7
+net GPIO10 U1.10 J2.8
+net GPIO11 U1.11 J2.9
+net GPIO12 U1.12 J2.10
+net GPIO13 U1.13 J2.11
+net GPIO15 U1.15 J2.12
+net GPIO16 U1.16 J2.13
+net GPIO17 U1.17 J2.14
+net GPIO18 U1.18 J3.2
+net GPIO19 U1.19 J3.3
+net GPIO20 U1.20 J3.4
+net GPIO21 U1.21 J3.5
+net GPIO22 U1.22 J3.6
+net GPIO23 U1.23 J3.7
+net GPIO26 U1.26 J3.8
+net GPIO27 U1.27 J3.9
+net GPIO28 U1.28 J3.10
+net GPIO29 U1.29 J3.11
+net GPIO30 U1.30 J3.12
+net GPIO31 U1.31 J3.13
+net GPIO32 U1.32 J3.14
 

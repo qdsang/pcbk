@@ -7,7 +7,7 @@ stock footprints.
 """
 import math
 
-BOARD_W, BOARD_H = 80.0, 52.0
+BOARD_W, BOARD_H = 100.0, 70.0
 
 # ── ESP32-WROOM-32: 18 pads a side, 1.27 mm pitch, 18 mm across ──────────────
 MOD_X, MOD_Y = 40.0, 19.0
@@ -22,16 +22,16 @@ for i in range(19, 39):                     # right column, bottom to top
     lines.append((i, SPAN / 2, y))
 
 out = []
-out.append("""# ESP32-WROOM-32 dev board
+out.append(f"""# ESP32-WROOM-32 dev board
 #
-# 80×52mm. The module's 38 pads at 1.27 mm pitch, the USB-C receptacle, the
+# 100×70mm. The module's 38 pads at 1.27 mm pitch, the USB-C receptacle, the
 # SOT-223 regulator and the 6 mm tact switches have no built-in footprint, so
 # they are defined pad by pad with `fp`. The rest are stock 0603/0805 chips.
 #
 # Data path: USB-C VBUS -> AMS1117 -> 3V3, USB D+/D- -> CH340C -> UART0,
 # EN and IO0 pulled up with tact switches to ground for reset and boot.
 
-board 80 52 1.6 r3
+board {BOARD_W:.0f} {BOARD_H:.0f} 1.6 r3
 pour GND both
 
 title ESP32 DevKit
@@ -41,9 +41,9 @@ date 2026-12-06
 
 # ── 安装孔 ───────────────────────────────────────────────────
 hole 4 4 3.2
-hole 76 4 3.2
-hole 4 48 3.2
-hole 76 48 3.2
+hole 96 4 3.2
+hole 4 66 3.2
+hole 96 66 3.2
 """)
 
 # ESP32 module
@@ -85,37 +85,37 @@ for x, y in [(-1.1, -0.8), (1.1, -0.8), (-1.1, 0.8), (1.1, 0.8)]:
 out.append("")
 
 parts = f"""# ── 器件 ─────────────────────────────────────────────────────
-part U1 ESP32-WROOM-32 fp:esp32 @ {MOD_X} {MOD_Y}
-part U2 CH340C          soic:16:p1.27:w7.5:l1.0 @ 16 38
-part U3 AMS1117-3.3     fp:sot223 @ 66 44
-part Y1 40MHz           fp:xtal3225 @ 28 34
-part J1 USB-C           fp:usbc @ 40 45.5
-part SW1 EN             fp:tact @ 48 35
-part SW2 BOOT           fp:tact @ 62 35
+part U1 ESP32-WROOM-32 fp:esp32 @ 50 28
+part U2 CH340C          soic:16:p1.27:w7.5:l1.0 @ 18 60
+part U3 AMS1117-3.3     fp:sot223 @ 84 63
+part Y1 40MHz           fp:xtal3225 @ 34 56
+part J1 USB-C           fp:usbc @ 44 64
+part SW1 EN             fp:tact @ 62 58
+part SW2 BOOT           fp:tact @ 76 58
 
-part R1 10k 0603 @ 26 6
-part R2 10k 0603 @ 26 14
-part R3 5k1 0603 @ 18 6
-part R4 5k1 0603 @ 18 10
-part R5 10k 0603 @ 53 14
-part R6 1k  0603 @ 61 14
-part R7 1k  0603 @ 67 20
-part R8 10k 0603 @ 24 24
+part R1 10k 0603 @ 40 56
+part R2 10k 0603 @ 44 56
+part R3 5k1 0603 @ 48 56
+part R4 5k1 0603 @ 52 56
+part R5 10k 0603 @ 68 54
+part R6 1k  0603 @ 84 54
+part R7 1k  0603 @ 90 54
+part R8 10k 0603 @ 56 56
 
-part C1 1uF  0805 @ 26 10
-part C2 100n 0603 @ 26 18
-part C3 10uF 0805 @ 53 6
-part C4 100n 0603 @ 53 10
-part C5 22p  0603 @ 18 14
-part C6 22p  0603 @ 18 18
-part C7 10uF 0805 @ 61 6
-part C8 100n 0603 @ 61 10
+part C1 1uF  0805 @ 60 48
+part C2 100n 0603 @ 64 48
+part C3 10uF 0805 @ 60 66
+part C4 100n 0603 @ 64 66
+part C5 22p  0603 @ 28 56
+part C6 22p  0603 @ 28 60
+part C7 10uF 0805 @ 92 60
+part C8 100n 0603 @ 92 65
 
-part D1 PWR  0805 @ 52 47
-part D2 STAT 0805 @ 56 47
+part D1 PWR  0805 @ 70 66
+part D2 STAT 0805 @ 76 66
 
-part J2 1x15 hdr:1x15 @ 7 26 90
-part J3 1x15 hdr:1x15 @ 73 26 90
+part J2 1x15 hdr:1x15 @ 9 33 90
+part J3 1x15 hdr:1x15 @ 91 33 90
 """
 out.append(parts)
 
@@ -141,13 +141,20 @@ nets = [
     ("STAT_LED", "R6.2 D2.1"),
     ("IO2", "R7.1 U1.24"),
 ]
+
+# Bring the GPIOs out to the headers, as a real dev board does. The earlier
+# version left them on the module with a note claiming the router could not
+# handle it, which made the board useless as a demo: 30 header pins with four
+# connections between them is not an ESP32 board.
+LEFT = [3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17]
+RIGHT = [18, 19, 20, 21, 22, 23, 26, 27, 28, 29, 30, 31, 32]
+for j, pad in zip([1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14], LEFT):
+    nets.append((f"GPIO{pad}", f"U1.{pad} J2.{j}"))
+for j, pad in zip([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14], RIGHT):
+    nets.append((f"GPIO{pad}", f"U1.{pad} J3.{j}"))
 for name, conns in nets:
     out.append(f"net {name} {conns}")
 
 out.append("")
-# GPIOs stay on the module: routing 25 signals out to the headers is what a
-# human does last, and the autorouter ends up with dangling stubs on this
-# pitch. The headers carry power, EN and ground, which is what the board needs
-# to come up.
 open("examples/esp32dev.nl", "w").write("\n".join(out) + "\n")
 print("wrote examples/esp32dev.nl", len(out), "lines")

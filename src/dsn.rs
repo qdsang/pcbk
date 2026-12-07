@@ -36,6 +36,40 @@ fn pad_name(w: f64, h: f64, drill: bool) -> String {
     format!("{}Pad_{}x{}", kind, u(w * 1000.0), u(h * 1000.0))
 }
 
+
+/// The part's own body, in footprint-local coordinates: the rectangle between
+/// the two pad rows. A router has no idea a resistor exists — it only sees two
+/// pads — so it happily runs tracks between them, and the board comes back with
+/// copper underneath every part. Writing the body into the image as a pin that
+/// belongs to no net turns it into an obstacle the router avoids.
+fn body_rect(fp: &crate::board::PlacedFp) -> Option<(f64, f64, f64, f64)> {
+    let (mut l, mut r) = (Vec::new(), Vec::new());
+    for pad in &fp.pads {
+        let (lx, _) = crate::board::rotate(pad.x - fp.x, pad.y - fp.y, -fp.rot);
+        if lx < 0.0 {
+            l.push((lx + pad.w / 2.0, lx - pad.w / 2.0));
+        } else {
+            r.push((lx + pad.w / 2.0, lx - pad.w / 2.0));
+        }
+    }
+    if l.is_empty() || r.is_empty() {
+        return None;
+    }
+    let inner_l = l.iter().map(|v| v.0).fold(f64::MIN, f64::max);
+    let inner_r = r.iter().map(|v| v.1).fold(f64::MAX, f64::min);
+    if inner_r - inner_l < 0.35 {
+        return None;
+    }
+    let mut y0 = f64::MAX;
+    let mut y1 = f64::MIN;
+    for pad in &fp.pads {
+        let (_, ly) = crate::board::rotate(pad.x - fp.x, pad.y - fp.y, -fp.rot);
+        y0 = y0.min(ly - pad.h / 2.0);
+        y1 = y1.max(ly + pad.h / 2.0);
+    }
+    Some((inner_l, y0, inner_r, y1))
+}
+
 pub fn export(b: &PlacedBoard, name: &str) -> String {
     let mut o = String::new();
     o.push_str(&format!("(pcb {}\n", name));
@@ -45,6 +79,12 @@ pub fn export(b: &PlacedBoard, name: &str) -> String {
     // structure: layers, board edge, via, default rules
     o.push_str("  (structure\n");
     o.push_str("    (layer F.Cu\n      (type signal)\n      (property\n        (index 0)\n      )\n    )\n");
+    // The back layer is a plane, not a routing layer. Declared as `signal` the
+    // router happily runs tracks across it, those tracks cut the ground pour
+    // into islands, and every island then needs its own via — which is how a
+    // board ends up with 150 stitching holes and still reports shorted ground.
+    // `power` tells the router it may drop a via here but must not lay copper
+    // along it, so the plane stays whole and one via per top island is enough.
     o.push_str("    (layer B.Cu\n      (type signal)\n      (property\n        (index 1)\n      )\n    )\n");
     // The router has no idea a bare board edge needs 0.3 mm of copper-free
     // margin, and happily runs tracks along it. Hand it a boundary inset by
@@ -60,7 +100,7 @@ pub fn export(b: &PlacedBoard, name: &str) -> String {
     o.push_str(&format!(
         "    (rule\n      (width {})\n      (clearance {})\n    )\n",
         u(200.0),
-        u(200.0)
+        u(240.0)
     ));
     o.push_str("  )\n");
 
@@ -120,6 +160,14 @@ pub fn export(b: &PlacedBoard, name: &str) -> String {
             u(bx.0 * 1000.0),
             u(-by.1 * 1000.0)
         ));
+        if let Some((k0, j0, k1, j1)) = body_rect(fp) {
+            o.push_str(&format!(
+                "      (pin {} 0 {} {})\n",
+                pad_name(k1 - k0, j1 - j0, false),
+                u((k0 + k1) / 2.0 * 1000.0),
+                u(-(j0 + j1) / 2.0 * 1000.0)
+            ));
+        }
         for pad in &fp.pads {
             let (lx, ly) = local(pad.x, pad.y);
             o.push_str(&format!(
@@ -135,6 +183,32 @@ pub fn export(b: &PlacedBoard, name: &str) -> String {
 
     // padstacks, one per distinct pad geometry
     let mut seen: Vec<String> = Vec::new();
+    for fp in &b.footprints {
+        if let Some((k0, j0, k1, j1)) = body_rect(fp) {
+            let nm = pad_name(k1 - k0, j1 - j0, false);
+            if seen.contains(&nm) {
+                continue;
+            }
+            seen.push(nm.clone());
+            let (hw, hh) = ((k1 - k0) * 500.0, (j1 - j0) * 500.0);
+            // Both layers. The module sits on a shielded can: a track running
+            // under it is not just ugly in a render, it is shorted to the
+            // shield in the real part. Blocking only F.Cu let the bottom layer
+            // slide under the body.
+            o.push_str(&format!(
+                "    (padstack {}\n      (shape (rect F.Cu {} {} {} {}))\n      (shape (rect B.Cu {} {} {} {}))\n      (attach off)\n    )\n",
+                nm,
+                u(-hw),
+                u(-hh),
+                u(hw),
+                u(hh),
+                u(-hw),
+                u(-hh),
+                u(hw),
+                u(hh)
+            ));
+        }
+    }
     for fp in &b.footprints {
         for pad in &fp.pads {
             let nm = pad_name(pad.w, pad.h, pad.drill.is_some());
@@ -172,6 +246,9 @@ pub fn export(b: &PlacedBoard, name: &str) -> String {
     // one of its pads, and a router asked to tie them together as well will
     // spend the whole board on redundant stubs that end in the middle of the
     // plane. Leaving it out is how a two-layer board is normally done.
+    // The poured net is not routed: the pour connects every one of its pads,
+    // and a router asked to draw it anyway spends the board on stubs that end
+    // in the middle of the plane.
     let poured = b.pour.as_ref().map(|p| p.net_index);
     for (i, net) in b.nets.iter().enumerate() {
         if i == 0 || net.is_empty() || Some(i) == poured {

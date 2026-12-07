@@ -101,6 +101,12 @@ pub fn apply(b: &mut PlacedBoard, routes: &[Route], vias: &[SesVia]) {
     for r in routes {
         let net = b.net_index(&r.net);
         for w in r.pts.windows(2) {
+            // The router leaves zero-length segments where it split a path;
+            // they carry no copper and DRC reports them as a 0.0001 mm track
+            // shorting its neighbour.
+            if ((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)).sqrt() < 0.05 {
+                continue;
+            }
             b.tracks.push(Track {
                 x1: w[0].0,
                 y1: w[0].1,
@@ -150,7 +156,7 @@ pub fn stitch_vias(b: &mut PlacedBoard) -> usize {
             continue;
         }
         let partner = ends.iter().find(|&&(n2, x2, y2, b2)| {
-            b2 && n2 == net && (x2 - x).abs() < 1e-6 && (y2 - y).abs() < 1e-6
+            b2 && n2 == net && (x2 - x).abs() < 0.15 && (y2 - y).abs() < 0.15
         });
         if partner.is_none() {
             continue;
@@ -167,11 +173,17 @@ pub fn stitch_vias(b: &mut PlacedBoard) -> usize {
         if on_pad {
             continue;
         }
+        // Two vias 0.17 mm apart is two drill hits in one hole: the router
+        // emits near-duplicate endpoints when it splits a segment, and copying
+        // them one for one produced the `hole_near_hole` errors. One via per
+        // 0.55 mm neighbourhood is enough to carry the layer change.
         let exists = b
             .vias
             .iter()
-            .any(|v| v.net == net && (v.x - x).abs() < 0.05 && (v.y - y).abs() < 0.05)
-            || fresh.iter().any(|&(n2, x2, y2)| n2 == net && (x2 - x).abs() < 0.05 && (y2 - y).abs() < 0.05);
+            .any(|v| v.net == net && ((v.x - x).powi(2) + (v.y - y).powi(2)).sqrt() < 0.55)
+            || fresh
+                .iter()
+                .any(|&(n2, x2, y2)| n2 == net && ((x2 - x).powi(2) + (y2 - y).powi(2)).sqrt() < 0.55);
         if exists {
             continue;
         }

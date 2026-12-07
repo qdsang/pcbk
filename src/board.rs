@@ -240,8 +240,8 @@ pub fn to_kicad_pcb_with(b: &PlacedBoard, mask_clearance: f64) -> String {
     o.push_str("  (net_class \"Default\" \"\"\n");
     o.push_str("    (clearance 0.15)\n");
     o.push_str("    (trace_width 0.3)\n");
-    o.push_str("    (via_dia 0.6)\n");
-    o.push_str("    (via_drill 0.3)\n");
+    o.push_str("    (via_dia 0.35)\n");
+    o.push_str("    (via_drill 0.2)\n");
     o.push_str("    (uvia_dia 0.3)\n");
     o.push_str("    (uvia_drill 0.1)\n");
     o.push_str("  )\n");

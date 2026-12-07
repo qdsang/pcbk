@@ -236,7 +236,11 @@ fn in_rings(rings: &[Vec<(f64, f64)>], x: f64, y: f64) -> bool {
             }
         }
         if hit {
-            c = !c;
+            // contours() emits each boundary as its own ring and every one of
+            // them is an outer edge: the voids were carved open, so a ring
+            // never encloses another. Membership is a union, not an odd-even
+            // count — counting would cancel a point covered by two rings.
+            c = true;
         }
     }
     c
@@ -296,6 +300,17 @@ pub fn gnd_vias(b: &mut PlacedBoard) -> usize {
     }
 
     const KEEP: f64 = 0.75;
+    let clearance_at = |discs: &Vec<(f64, f64, f64)>, segs: &Vec<(f64, f64, f64, f64)>, x: f64, y: f64| -> f64 {
+        let mut d = f64::MAX;
+        for &(ox, oy, r) in discs {
+            d = d.min(((x - ox).powi(2) + (y - oy).powi(2)).sqrt() - r);
+        }
+        for &(x1, y1, x2, y2) in segs {
+            d = d.min(seg_point((x1, y1), (x2, y2), (x, y)));
+        }
+        d
+    };
+    #[allow(unused)]
     let clear = |x: f64, y: f64| -> bool {
         for &(ox, oy, r) in &discs {
             if ((x - ox).powi(2) + (y - oy).powi(2)).sqrt() < r + KEEP {
@@ -310,43 +325,128 @@ pub fn gnd_vias(b: &mut PlacedBoard) -> usize {
         true
     };
 
-    let step = 1.5;
-    let margin = 1.8;
-    let mut added: Vec<(f64, f64)> = Vec::new();
-    let mut y = margin;
-    while y <= b.board.height - margin {
-        let mut x = margin;
-        while x <= b.board.width - margin {
-            if in_rings(&front, x, y)
-                && in_rings(&back, x, y)
-                && clear(x, y)
-                && !added.iter().any(|&(ax, ay)| ((x - ax).powi(2) + (y - ay).powi(2)).sqrt() < 4.0)
-            {
-                added.push((x, y));
-            }
-            x += step;
-        }
-        y += step;
-    }
-
-    // A pad the fill could not reach sits in a pocket of clearance: neighbours
-    // crowd it and the pour is trimmed away from it. Drop a via on the pad
-    // itself so it reaches the back plane directly.
-    let mut rescued = 0;
+    // One via per island, not a grid. A grid of dots is what a pour looks like
+    // before anything is routed; once the tracks are in, what matters is that
+    // every piece of top copper has a way down, and that is one hole per piece.
+    // One via per island, at the roomiest point in it. A fixed grid either
+    // misses a narrow island or studs a wide one with dots; picking the point
+    // furthest from every foreign object gets exactly one hole into each piece
+    // of top copper, which is what makes the two sides one plane.
+    let mut added: Vec<(f64, f64, f64)> = Vec::new();
+    // A pad the fill could not reach sits in a pocket of clearance. Rescue it
+    // first and register the hole in `added`, so the island scan below keeps
+    // its distance from it instead of dropping a second via 0.45 mm away.
     for fp in &b.footprints {
         for pad in &fp.pads {
-            if pad.net != pour.net_index {
+            if pad.net != pour.net_index || in_rings(&front, pad.x, pad.y) {
                 continue;
             }
-            if !in_rings(&front, pad.x, pad.y) {
-                b.vias.push(crate::board::Via { x: pad.x, y: pad.y, size: 0.6, drill: 0.3, net: pour.net_index });
-                rescued += 1;
+            // A through-hole punches both layers, and the back layer is where
+            // the signals run: if a track passes under the pad, a rescue via
+            // shorts it. Only place one where the back is clear too.
+            let d = clearance_at(&discs, &segs, pad.x, pad.y);
+            if d >= 0.5 {
+                added.push((pad.x, pad.y, 0.6));
+            } else {
+                eprintln!("    ground pad ({:.1},{:.1}): crowded, gap {:.2} mm", pad.x, pad.y, d);
             }
         }
     }
-    let _ = rescued;
-    for &(x, y) in &added {
-        b.vias.push(crate::board::Via { x, y, size: 0.6, drill: 0.3, net: pour.net_index });
+    for ring in &front {
+        let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        for &(x, y) in ring {
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x);
+            y1 = y1.max(y);
+        }
+        let mut cands: Vec<(f64, f64, f64)> = Vec::new();
+        let mut y = y0 + 0.2;
+        while y < y1 - 0.2 {
+            let mut x = x0 + 0.2;
+            while x < x1 - 0.2 {
+                if in_rings(&front, x, y) && in_rings(&back, x, y) {
+                    let d = clearance_at(&discs, &segs, x, y);
+                    if d >= 0.70 {
+                        cands.push((x, y, d));
+                    }
+                }
+                x += 0.3;
+            }
+            y += 0.3;
+        }
+        // Three holes per island, as far apart as the island allows. One hole
+        // can land on a back-layer fragment that is itself isolated; three
+        // almost never do, and the pour has to be one net, not a graph that
+        // happens to be connected.
+        cands.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+        // The gap a hole needs is its own annulus plus the track clearance, not
+        // a flat 0.28: a 0.6 mm via is 0.3 from centre to copper, so a point
+        // 0.38 mm from a track would put the ring inside the track's keep-out.
+        // That is exactly what showed up as `clearance` and `shorting` in DRC.
+        let mut picked = 0;
+        for &(x, y, d) in &cands {
+            let (size, need) = if d >= 0.85 { (0.6, 0.85) } else { (0.35, 0.70) };
+            if d < need {
+                continue;
+            }
+            // Holes of the same net are still two drill hits: the fab checks
+            // wall-to-wall spacing regardless of net, so keep them apart.
+            if added.iter().any(|&(ax, ay, _)| ((x - ax).powi(2) + (y - ay).powi(2)).sqrt() < 1.2) {
+                continue;
+            }
+            added.push((x, y, size));
+            picked += 1;
+            if picked == 3 {
+                break;
+            }
+        }
+        if picked == 0 {
+            let g = cands.first().map(|c| c.2).unwrap_or(0.0);
+            eprintln!("    ground island ({:.1},{:.1}): no room, best gap {:.2} mm", x0, y0, g);
+        }
+    }
+
+    // The back layer gets the same treatment. Its islands are the ones the
+    // signal tracks cut it into, and an island there with no via never joins
+    // the top at all — the top had a hole into it, but nothing came back.
+    for ring in &back {
+        let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        for &(x, y) in ring {
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x);
+            y1 = y1.max(y);
+        }
+        let mut best: Option<(f64, f64, f64)> = None;
+        let mut y = y0 + 0.2;
+        while y < y1 - 0.2 {
+            let mut x = x0 + 0.2;
+            while x < x1 - 0.2 {
+                if in_rings(&back, x, y) && in_rings(&front, x, y) {
+                    let d = clearance_at(&discs, &segs, x, y);
+                    let near = added
+                        .iter()
+                        .any(|&(ax, ay, _)| ((x - ax).powi(2) + (y - ay).powi(2)).sqrt() < 1.5);
+                    if !near && best.map(|b| d > b.2).unwrap_or(true) {
+                        best = Some((x, y, d));
+                    }
+                }
+                x += 0.3;
+            }
+            y += 0.3;
+        }
+        if let Some((x, y, d)) = best {
+            let (size, need) = if d >= 0.85 { (0.6, 0.85) } else { (0.35, 0.70) };
+            if d >= need && !added.iter().any(|&(ax, ay, _)| ((x - ax).powi(2) + (y - ay).powi(2)).sqrt() < 1.0) {
+                added.push((x, y, size));
+            }
+        }
+    }
+
+    for &(x, y, size) in &added {
+        let drill = if size > 0.5 { 0.3 } else { 0.2 };
+        b.vias.push(crate::board::Via { x, y, size, drill, net: pour.net_index });
     }
     added.len()
 }
