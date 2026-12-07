@@ -52,7 +52,11 @@ fn body_rect(fp: &crate::board::PlacedFp) -> Option<(f64, f64, f64, f64)> {
             r.push((lx + pad.w / 2.0, lx - pad.w / 2.0));
         }
     }
-    if l.is_empty() || r.is_empty() {
+    // Only a real IC or module has a body between two pin columns. A two-pad
+    // 0603 or a four-pad tact switch splits into 1+1 / 2+2 and the "body"
+    // would be the sliver between neighbouring pads, which the router then
+    // reports as a clearance violation against the pads it sits between.
+    if l.len() < 3 || r.len() < 3 {
         return None;
     }
     let inner_l = l.iter().map(|v| v.0).fold(f64::MIN, f64::max);
@@ -67,7 +71,14 @@ fn body_rect(fp: &crate::board::PlacedFp) -> Option<(f64, f64, f64, f64)> {
         y0 = y0.min(ly - pad.h / 2.0);
         y1 = y1.max(ly + pad.h / 2.0);
     }
-    Some((inner_l, y0, inner_r, y1))
+    // Shrink by the clearance the router enforces against pads, otherwise the
+    // body edge touches the pad edge and every pin is reported as a
+    // zero-clearance pair before routing even starts.
+    let gap = 0.25;
+    if inner_r - gap - (inner_l + gap) < 0.3 {
+        return None;
+    }
+    Some((inner_l + gap, y0, inner_r - gap, y1))
 }
 
 pub fn export(b: &PlacedBoard, name: &str) -> String {
@@ -100,7 +111,7 @@ pub fn export(b: &PlacedBoard, name: &str) -> String {
     o.push_str(&format!(
         "    (rule\n      (width {})\n      (clearance {})\n    )\n",
         u(200.0),
-        u(240.0)
+        u(210.0)
     ));
     o.push_str("  )\n");
 

@@ -16,9 +16,11 @@ mod manufacturing;
 mod mcp;
 mod model;
 mod outline;
+mod place;
 mod schematic;
 mod ses;
 mod stitch;
+mod swap;
 mod sexpr;
 mod silk_font;
 mod viz;
@@ -268,6 +270,17 @@ fn cmd_build(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // A netlist may leave coordinates out. The board still needs an answer, so
+    // place first and let the rest of the pipeline run on a decided layout.
+    let mut nl = nl;
+    let auto = place::place(&mut nl);
+    if auto > 0 {
+        println!("  place     {} parts auto-placed", auto);
+    }
+    let swapped = swap::untangle(&mut nl);
+    if swapped > 0 {
+        println!("  swap      {} pins reassigned to remove crossings", swapped);
+    }
     let stats = nl.stats();
     let placed = board::from_netlist(&nl);
 

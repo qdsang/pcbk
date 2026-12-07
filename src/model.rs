@@ -82,6 +82,10 @@ pub struct Netlist {
     pub title: TitleBlock,
     /// `hole <x> <y> <d>` — NPTH, one entry per hole.
     pub holes: Vec<Hole>,
+    /// `swap <ref> <pin>...` — pins of one footprint whose nets may be
+    /// reassigned among them. Two connectors wired in opposite pin order force
+    /// every trace to cross once; this is what lets the board untangle that.
+    pub swap: Vec<(String, Vec<usize>)>,
 }
 
 /// Raw pour request, resolved to a net index later (the net table is only
@@ -133,6 +137,7 @@ pub fn parse_netlist(src: &str) -> Result<Netlist, String> {
         std::collections::BTreeMap::new();
     let mut title = TitleBlock::default();
     let mut holes: Vec<Hole> = Vec::new();
+    let mut swap: Vec<(String, Vec<usize>)> = Vec::new();
     // `fp <name> ...` builds a footprint pad by pad, for parts no parametric
     // generator can express (module land patterns, card-edge fingers, ...).
     let mut fpd: std::collections::HashMap<String, Vec<Pad>> =
@@ -315,6 +320,21 @@ pub fn parse_netlist(src: &str) -> Result<Netlist, String> {
                     placed,
                 });
             }
+            "swap" => {
+                if toks.len() < 3 {
+                    return Err(err("swap needs `<ref> <pin> <pin>...`"));
+                }
+                let mut pins = Vec::new();
+                for t in &toks[2..] {
+                    let n: usize = t
+                        .parse()
+                        .map_err(|_| err(&format!("swap pin `{}` is not a number", t)))?;
+                    if !pins.contains(&n) {
+                        pins.push(n);
+                    }
+                }
+                swap.push((toks[1].to_string(), pins));
+            }
             "net" => {
                 if toks.len() < 2 {
                     return Err(err("net needs a name"));
@@ -382,7 +402,7 @@ pub fn parse_netlist(src: &str) -> Result<Netlist, String> {
             ));
         }
     }
-    let mut nl = Netlist { board, parts, nets, pour, pin_names, title, holes };
+    let mut nl = Netlist { board, parts, nets, pour, pin_names, title, holes, swap };
     auto_place(&mut nl);
     Ok(nl)
 }

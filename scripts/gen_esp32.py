@@ -118,6 +118,12 @@ part J2 1x15 hdr:1x15 @ 9 33 90
 part J3 1x15 hdr:1x15 @ 91 33 90
 """
 out.append(parts)
+# The header pins carry GPIO and nothing else (pin 3 is EN, pin 15 is GND), so
+# their order is free. Declaring it lets pcbk line them up with the module's pad
+# order instead of running 26 traces across each other.
+out.append("swap J2 1 2 4 5 6 7 8 9 10 11 12 13 14")
+out.append("swap J3 2 3 4 5 6 7 8 9 10 11 12 13 14")
+
 
 nets = [
     ("+5V", "J1.1 J1.2 J1.3 J1.4 U2.15 C7.1 U3.1"),

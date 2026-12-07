@@ -246,19 +246,51 @@ Ref,Val,Package,PosX,PosY,Rot,Side
 
 ## 布线：交给外部布线器
 
-布线器不是这个项目要解决的问题——KiCad 的推挤布线器调了十几年，从零写一个只能更差。所以：DSN 出去，freerouting 无界面跑，SES 回来。
+布线器不是这个项目要解决的问题——KiCad 的推挤布线器调了十几年，从零写一个只能更差。所以：DSN 出去，外部布线器跑，SES 回来。
+
+默认用 [fastroute](https://fastroute.baltavista.com/)：它是 freerouting 的 Rust 重写，DSN/SES 格式完全一样，但不需要 JVM，修掉了几个影响结果的 bug——其中一个直接相关：**freerouting 在布线器自己停下之后不再跑优化器**，所以板子停在"能连上但没优化"的状态。fastroute 的日志里能看到优化器真的在跑：
 
 ```bash
-scripts/route.sh examples/node.nl build/node
+scripts/route.sh examples/esp32dev.nl build/esp32
 ```
 
 ```
-route     Auto-routing was completed in 3.4 seconds.
-import    225 tracks (+38 bridged), 167 vias (+0 stitched, +156 gnd), 9 fill polygons
-drc       0 violations, 0 unconnected
+route     Auto-routing stage completed: 61 unrouted nets -> 0, in 0.31 s
+route     Optimizer pass #1 completed in 1.72 s, score 997.81 -> 754.69
+import    387 tracks (+74 bridged), 42 vias, 6 fill polygons
+RESULT: PASS (0 violations)
 ```
 
-需要 Java 17 + freerouting + Xvfb。两个坑：DSN 不能带铺铜（布线器不碰 plane，GND 会整片不布），freerouting 1.9 需要真 Xvfb（`-headless` 会崩在 `getScreenSize`）。
+没有 fastroute 时回退到 freerouting（需要 Java 17 + Xvfb，`-headless` 会崩在 `getScreenSize`）。两个布线器都有一条同样的限制：**DSN 不能带铺铜**，布线器不碰 plane，GND 会整片不布。
+
+### 引脚交换
+
+一块板乱不乱，很多时候在布线之前就定了。esp32 样板原来把 GPIO3..17 按数字顺序接到 J2 的 1..14 针，而模块的 pad 是从下往上排、排针是从上往下排——26 根线每根都要交叉一次。这不是布线器能救的，交叉在网表里。
+
+`swap` 声明一组功能等价的引脚，pcbk 在布线前按两端的物理位置重排它们的网络：
+
+```
+swap J2 1 2 4 5 6 7 8 9 10 11 12 13 14
+swap J3 2 3 4 5 6 7 8 9 10 11 12 13 14
+```
+
+```
+  swap      26 pins reassigned to remove crossings
+```
+
+同一块板，同一套规则：
+
+| | freerouting | fastroute | + swap |
+|---|---|---|---|
+| 走线 | 389 | 213 | 193 |
+| 过孔 | 55 | 31 | 20 |
+| 总长 | — | 1830 mm | 1721 mm |
+
+### 自动布局
+
+`part` 不写 `@ x y` 时，`build` 会先跑一次布局：连接器按尺寸分到板边，其余器件用模拟退火最小化半周长线长，重叠是硬约束所以结果一定合法，随机数固定所以同一份网表每次结果相同。
+
+这版能出可用的板，但还比不上手写布局——它只看线长，不知道"去耦电容应该贴着它服务的电源脚""晶振不该横穿 SPI 走线"这类电路常识。有明确位置要求的板子还是写坐标。
 
 ### 两层怎么分工
 
