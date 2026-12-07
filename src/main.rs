@@ -296,6 +296,28 @@ fn cmd_build(args: &[String]) -> ExitCode {
     let stats = nl.stats();
     let placed = board::from_netlist(&nl);
 
+    // Every pin the netlist names must exist on the board with that net. A pad
+    // that loses its net does not violate any rule — it simply stops being
+    // copper — so a silent mismatch here is worse than a DRC error.
+    let mut lost: Vec<String> = Vec::new();
+    for (ni, net) in placed.nets.iter().enumerate() {
+        if ni == 0 {
+            continue;
+        }
+        let Some(src_net) = nl.nets.iter().find(|n| &n.name == net) else { continue };
+        for (r, p) in &src_net.pins {
+            let ok = placed
+                .footprints
+                .iter()
+                .find(|f| &f.reference == r)
+                .map(|f| f.pads.iter().any(|pad| &pad.number == p && pad.net == ni))
+                .unwrap_or(false);
+            if !ok {
+                lost.push(format!("{}.{} ({})", r, p, net));
+            }
+        }
+    }
+
     if let Err(e) = board::roundtrip_ok(&placed) {
         eprintln!("build: internal round-trip check failed: {}", e);
         return ExitCode::FAILURE;
@@ -347,6 +369,13 @@ fn cmd_build(args: &[String]) -> ExitCode {
         // Placement quality, before any router runs. A pad with no lane out is
         // unroutable on every layer — the first hop has to touch the pad — so
         // it belongs here, next to the part count, not in a screenshot.
+        if !lost.is_empty() {
+            eprintln!(
+                "error: {} pins named in the netlist are not on the board: {}",
+                lost.len(),
+                lost.iter().take(6).cloned().collect::<Vec<_>>().join(", ")
+            );
+        }
         let rt = routability::run(&placed, 0.9, 0.15, 0.2);
         if !rt.is_clean() {
             eprintln!(
@@ -362,7 +391,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
         }
     }
 
-    if report.ok() {
+    if report.ok() && lost.is_empty() {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)
@@ -448,6 +477,9 @@ fn cmd_check(args: &[String]) -> ExitCode {
             "ok": report.is_clean(),
             "nets": report.checked,
             "orphan_tracks": report.orphan,
+            "groups": report.groups.iter().map(|(n, gs)| serde_json::json!({
+                "net": n, "groups": gs,
+            })).collect::<Vec<_>>(),
             "dangling_ends": report.dangling.iter().map(|(x, y, n)| serde_json::json!({
                 "x": x, "y": y, "net": n,
             })).collect::<Vec<_>>(),

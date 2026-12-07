@@ -953,3 +953,35 @@ fn a_pad_with_no_lane_out_is_reported_walled_in() {
     let roomy = crate::routability::run(&b, 0.9, 0.15, 0.2);
     assert!(roomy.is_clean(), "moving the neighbour away opens the lane");
 }
+
+/// A pin whose net has three or more ends does not take part in the crossing
+/// swap — there is no single far point to line it up against — and the first
+/// version of `untangle` dropped it while rewriting the part's pins. On the ESP32
+/// board that unwired J2.15 (GND) and J2.3 (EN) with no error anywhere.
+#[test]
+fn a_swap_keeps_pins_it_does_not_permute() {
+    let src = "board 40 30\n\
+        part J1 1x2 hdr:1x2 \n\
+        part U1 STM32G0 soic:8:p1.27:w5.4:l0.5\n\
+        net GND U1.1 U1.8 J1.2\n\
+        net SIG U1.2 J1.1\n\
+        swap J1 1 2\n";
+    let mut nl = model::parse_netlist(src).unwrap();
+    let before: Vec<(String, String)> = nl
+        .nets
+        .iter()
+        .flat_map(|n| n.pins.iter().cloned())
+        .collect();
+    crate::swap::untangle(&mut nl);
+    let after: Vec<(String, String)> = nl
+        .nets
+        .iter()
+        .flat_map(|n| n.pins.iter().cloned())
+        .collect();
+    assert_eq!(before.len(), after.len(), "no pin may be dropped by a swap");
+    // J1.2 still belongs to GND even though GND has three ends.
+    assert!(
+        nl.nets.iter().any(|n| n.name == "GND" && n.pins.iter().any(|(r, p)| r == "J1" && p == "2")),
+        "GND keeps its header pin"
+    );
+}

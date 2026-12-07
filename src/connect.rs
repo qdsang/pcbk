@@ -98,6 +98,10 @@ impl Unrouted {
 
 pub struct Report {
     pub checked: usize,
+    /// every net's pads, grouped by copper component — the evidence behind a
+    /// single pad's verdict, so a question like "is J2.15 connected" can be
+    /// answered by name instead of by re-running the analysis
+    pub groups: Vec<(String, Vec<Vec<String>>)>,
     pub unrouted: Vec<Unrouted>,
     /// Track ends that touch nothing: no pad, no via, no other track. A trace
     /// can be electrically fine (its net reaches every pad) and still look
@@ -267,6 +271,7 @@ pub fn check(b: &PlacedBoard) -> Report {
     // Group each net's pads by component root.
     let mut checked = 0;
     let mut unrouted = Vec::new();
+    let mut all_groups: Vec<(String, Vec<Vec<String>>)> = Vec::new();
     let mut by_net: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
     for (pi, p) in pads.iter().enumerate() {
         by_net.entry(p.net).or_default().push(pi);
@@ -280,6 +285,11 @@ pub fn check(b: &PlacedBoard) -> Report {
         for &pi in &list {
             let root = uf.find(pi);
             groups.entry(root).or_default().push(pads[pi].label.clone());
+        }
+        {
+            let mut gs: Vec<Vec<String>> = groups.values().cloned().collect();
+            gs.sort();
+            all_groups.push((b.nets.get(net).cloned().unwrap_or_default(), gs));
         }
         if groups.len() > 1 {
             let mut gs: Vec<Vec<String>> = groups.into_values().collect();
@@ -325,5 +335,5 @@ pub fn check(b: &PlacedBoard) -> Report {
         }
     }
     let orphan = tracks.iter().filter(|t| t.net == 0).count();
-    Report { checked, unrouted, dangling, orphan }
+    Report { checked, groups: all_groups, unrouted, dangling, orphan }
 }

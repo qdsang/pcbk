@@ -83,13 +83,34 @@ pub fn untangle(nl: &mut Netlist) -> usize {
             .map(|((pin, _), (net, _))| (pin.to_string(), net.clone()))
             .collect();
 
+        // Strip only the pins this permutation actually claims. The previous
+        // version removed every pin of the part and wrote back just the planned
+        // ones, so a pin whose net has three or more ends — GND, EN — or whose
+        // far point could not be resolved, silently lost its net. On the ESP32
+        // board that quietly unwired J2.3 (EN) and J2.15 (GND), and nothing
+        // downstream noticed because a pad with no net is not a violation.
+        let planned: Vec<String> = plan.iter().map(|(p, _)| p.clone()).collect();
+        let mut keep: Vec<(String, String)> = Vec::new();
+        for net in nl.nets.iter() {
+            for (r, p) in &net.pins {
+                if r == &reference && !planned.contains(p) {
+                    keep.push((p.clone(), net.name.clone()));
+                }
+            }
+        }
         for net in nl.nets.iter_mut() {
-            net.pins.retain(|(r, _)| r != &reference);
+            net.pins
+                .retain(|(r, p)| !(r == &reference && planned.contains(p)));
         }
         for (pin, net_name) in plan {
             if let Some(net) = nl.nets.iter_mut().find(|n| n.name == net_name) {
                 net.pins.push((reference.clone(), pin));
                 moved += 1;
+            }
+        }
+        for (pin, net_name) in keep {
+            if let Some(net) = nl.nets.iter_mut().find(|n| n.name == net_name) {
+                net.pins.push((reference.clone(), pin));
             }
         }
     }
