@@ -70,11 +70,35 @@ pub struct Hole {
     pub d: f64,
 }
 
+/// A rectangular patch of the board that a named group of parts must stay
+/// inside — a "fence region" in the placement literature, a "room" in Altium.
+///
+/// Wirelength cannot express this. A buck converter and its inductor belong
+/// together away from the USB PHY, a radio section belongs behind its shield
+/// can, and an antenna keep-out is a rule about where parts may *not* go. None
+/// of those is a shorter net; they are statements about geography. Left to a
+/// wirelength objective the optimiser trades them away for a millimetre, which
+/// is why an auto-placed board reads as foreign to anyone who designs them.
+#[derive(Debug, Clone)]
+pub struct Region {
+    pub name: String,
+    /// Board coordinates in mm, Y down, like `part @ x y`.
+    pub x0: f64,
+    pub y0: f64,
+    pub x1: f64,
+    pub y1: f64,
+}
+
 #[derive(Debug, Clone)]
 pub struct Netlist {
     pub board: BoardSpec,
     pub parts: Vec<Part>,
     pub nets: Vec<Net>,
+    /// `region <name> <x0> <y0> <x1> <y1>` — a fenced rectangle.
+    pub regions: Vec<Region>,
+    /// `group <name> <ref>...` — parts that must live in the region of that
+    /// name. A part belongs to at most one group.
+    pub groups: Vec<(String, Vec<String>)>,
     /// `pour <net> [top|bottom|both]` — one ground pour, optional.
     pub pour: Option<PourRequest>,
     /// `pin <ref>.<n> <name>` — optional pin names, schematic only.
@@ -138,6 +162,8 @@ pub fn parse_netlist(src: &str) -> Result<Netlist, String> {
     let mut title = TitleBlock::default();
     let mut holes: Vec<Hole> = Vec::new();
     let mut swap: Vec<(String, Vec<usize>)> = Vec::new();
+    let mut regions: Vec<Region> = Vec::new();
+    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
     // `fp <name> ...` builds a footprint pad by pad, for parts no parametric
     // generator can express (module land patterns, card-edge fingers, ...).
     let mut fpd: std::collections::HashMap<String, Vec<Pad>> =
@@ -320,6 +346,45 @@ pub fn parse_netlist(src: &str) -> Result<Netlist, String> {
                     placed,
                 });
             }
+            "region" => {
+                if toks.len() < 6 {
+                    return Err(err("region needs `<name> <x0> <y0> <x1> <y1>`"));
+                }
+                let name = toks[1].to_string();
+                if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+                    return Err(err(&format!(
+                        "region name `{}` must be letters, digits, `_` or `-`",
+                        name
+                    )));
+                }
+                if regions.iter().any(|r| r.name == name) {
+                    return Err(err(&format!("duplicate region `{}`", name)));
+                }
+                let mut v = [0.0f64; 4];
+                for (k, t) in toks[2..6].iter().enumerate() {
+                    v[k] = t
+                        .parse::<f64>()
+                        .map_err(|_| err(&format!("bad region coordinate `{}`", t)))?;
+                }
+                // A zero-area fence is always a typo, and it would silently
+                // become "no constraint" once the packer divides by its size.
+                if v[0] >= v[2] || v[1] >= v[3] {
+                    return Err(err(&format!(
+                        "region `{}` needs x0 < x1 and y0 < y1, got {} {} {} {}",
+                        name, v[0], v[1], v[2], v[3]
+                    )));
+                }
+                regions.push(Region { name, x0: v[0], y0: v[1], x1: v[2], y1: v[3] });
+            }
+            "group" => {
+                if toks.len() < 3 {
+                    return Err(err("group needs `<region> <ref>...`"));
+                }
+                groups.push((
+                    toks[1].to_string(),
+                    toks[2..].iter().map(|s| s.to_string()).collect(),
+                ));
+            }
             "swap" => {
                 if toks.len() < 3 {
                     return Err(err("swap needs `<ref> <pin> <pin>...`"));
@@ -402,7 +467,40 @@ pub fn parse_netlist(src: &str) -> Result<Netlist, String> {
             ));
         }
     }
-    Ok(Netlist { board, parts, nets, pour, pin_names, title, holes, swap })
+    // A fence region nobody is in, or a part assigned to a region that was
+    // never defined, both turn into "the layout ignored my instruction" with no
+    // diagnostic at all, so they are rejected here.
+    {
+        let mut seen: std::collections::HashMap<&str, &str> = Default::default();
+        for (r, refs) in &groups {
+            if !regions.iter().any(|x| &x.name == r) {
+                return Err(format!("group `{}` has no matching `region {} ...` line", r, r));
+            }
+            for rf in refs {
+                if !parts.iter().any(|p| &p.reference == rf) {
+                    return Err(format!("group `{}` names unknown part `{}`", r, rf));
+                }
+                if let Some(prev) = seen.insert(rf.as_str(), r.as_str()) {
+                    if prev != r.as_str() {
+                        return Err(format!(
+                            "part `{}` is in group `{}` and also `{}`",
+                            rf, prev, r
+                        ));
+                    }
+                }
+            }
+        }
+        for reg in &regions {
+            if reg.x1 > board.width || reg.y1 > board.height || reg.x0 < 0.0 || reg.y0 < 0.0 {
+                return Err(format!(
+                    "region `{}` ({},{})-({},{}) lies outside the {:.0}x{:.0} board",
+                    reg.name, reg.x0, reg.y0, reg.x1, reg.y1, board.width, board.height
+                ));
+            }
+        }
+    }
+
+    Ok(Netlist { board, parts, nets, regions, groups, pour, pin_names, title, holes, swap })
 }
 
 fn strip_comment(line: &str) -> &str {

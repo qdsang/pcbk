@@ -738,3 +738,87 @@ fn a_page_never_repeats_a_footprint_of_its_own() {
     let total: usize = h.pages.iter().map(|p| p.matches("(lib_id \"").count()).sum();
     assert_eq!(total, 9);
 }
+
+#[test]
+fn a_fenced_group_stays_inside_its_rectangle() {
+    // Two rooms on one board, four parts each. Every part has to land inside
+    // its own rectangle — that is the whole point of a fence — and the two
+    // rooms must not exchange parts to shorten a net.
+    let mut src = String::from("board 80 50\n");
+    for i in 0..4 {
+        src.push_str(&format!("part L{i} 0R 0603\n"));
+        src.push_str(&format!("part R{i} 0R 0603\n"));
+    }
+    src.push_str("region left 2 2 38 48\ngroup left L0 L1 L2 L3\n");
+    src.push_str("region right 42 2 78 48\ngroup right R0 R1 R2 R3\n");
+    src.push_str("net A L0.1 R0.1\nnet B L1.1 R1.1\nnet C L2.1 R2.1\nnet D L3.1 R3.1\n");
+    let mut nl = model::parse_netlist(&src).unwrap();
+    let moved = crate::place::place(&mut nl);
+    assert_eq!(moved, 8, "all eight parts are auto-placed");
+
+    for p in &nl.parts {
+        let (w, h) = (2.45, 0.95);
+        let (fenced_left, fenced_right) = (p.reference.starts_with('L'), p.reference.starts_with('R'));
+        assert!(fenced_left || fenced_right);
+        let inside_left = p.x - w / 2.0 >= 2.0 - 0.01
+            && p.x + w / 2.0 <= 38.0 + 0.01
+            && p.y - h / 2.0 >= 2.0 - 0.01
+            && p.y + h / 2.0 <= 48.0 + 0.01;
+        let inside_right = p.x - w / 2.0 >= 42.0 - 0.01
+            && p.x + w / 2.0 <= 78.0 + 0.01
+            && p.y - h / 2.0 >= 2.0 - 0.01
+            && p.y + h / 2.0 <= 48.0 + 0.01;
+        if fenced_left {
+            assert!(inside_left, "{} escaped the left room at ({}, {})", p.reference, p.x, p.y);
+        } else {
+            assert!(inside_right, "{} escaped the right room at ({}, {})", p.reference, p.x, p.y);
+        }
+    }
+}
+
+#[test]
+fn fenced_parts_do_not_overlap() {
+    let mut src = String::from("board 80 50\nregion room 2 2 78 48\n");
+    let refs: Vec<String> = (0..10).map(|i| format!("C{i}")).collect();
+    for r in &refs {
+        src.push_str(&format!("part {} 100n 0603\n", r));
+    }
+    src.push_str(&format!("group room {}\n", refs.join(" ")));
+    src.push_str(&format!("net GND {}\n", refs.iter().map(|r| format!("{}.2", r)).collect::<Vec<_>>().join(" ")));
+    let mut nl = model::parse_netlist(&src).unwrap();
+    crate::place::place(&mut nl);
+    for (i, a) in nl.parts.iter().enumerate() {
+        for b in nl.parts.iter().skip(i + 1) {
+            let (aw, ah) = (2.45, 0.95);
+            let (bw, bh) = (2.45, 0.95);
+            let apart = (a.x - b.x).abs() >= (aw + bw) / 2.0 - 1e-6
+                || (a.y - b.y).abs() >= (ah + bh) / 2.0 - 1e-6;
+            assert!(apart, "{} and {} overlap", a.reference, b.reference);
+        }
+    }
+}
+
+#[test]
+fn a_group_without_a_region_is_an_error() {
+    // Silently ignoring the instruction would produce a board that looks
+    // placed and ignores the one thing the user asked for.
+    let src = "board 40 30\npart R1 10k 0603\npart R2 10k 0603\n\
+        net A R1.1 R2.1\ngroup nowhere R1 R2\n";
+    let err = model::parse_netlist(src).unwrap_err();
+    assert!(err.contains("no matching"), "{}", err);
+}
+
+#[test]
+fn a_region_outside_the_board_is_an_error() {
+    let src = "board 40 30\npart R1 10k 0603\nnet A R1.1\nregion far 0 0 80 30\ngroup far R1\n";
+    let err = model::parse_netlist(src).unwrap_err();
+    assert!(err.contains("outside"), "{}", err);
+}
+
+#[test]
+fn a_part_in_two_groups_is_an_error() {
+    let src = "board 40 30\npart R1 10k 0603\nnet A R1.1\n\
+        region a 0 0 20 20\nregion b 20 0 40 20\ngroup a R1\ngroup b R1\n";
+    let err = model::parse_netlist(src).unwrap_err();
+    assert!(err.contains("also"), "{}", err);
+}

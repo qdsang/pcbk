@@ -224,6 +224,222 @@ impl Rng {
     }
 }
 
+/// Pack one fenced group into its rectangle, then refine inside it.
+///
+/// The rectangle is a hard boundary, not a hint: a part that will not fit is a
+/// reported failure, because silently spilling into the rest of the board is
+/// the same as ignoring the constraint. Rows are filled tallest-first so the
+/// group reads as a block, and a short anneal then trades positions within the
+/// fence for wire length — the constraint holds, the short nets still get
+/// short.
+fn pack_region(
+    nl: &mut Netlist,
+    idxs: &[usize],
+    r: (f64, f64, f64, f64),
+    size: &[(f64, f64)],
+    weights: &Weights,
+) -> bool {
+    let (x0, y0, x1, y1) = r;
+    let gap = LANE;
+    let mut order = idxs.to_vec();
+    order.sort_by(|&a, &b| {
+        let area_a = size[a].0 * size[a].1;
+        let area_b = size[b].0 * size[b].1;
+        area_b.partial_cmp(&area_a).unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    // Rows first, then spread both the rows and the items across the fence.
+    // Packing into the top-left corner leaves the bottom-right half of the
+    // rectangle empty, which reads as a hole in the board even though the
+    // constraint is satisfied; a person centres the block, and a fenced block
+    // is meant to read as one unit.
+    let usable_w = (x1 - x0) - 2.0 * gap;
+    let mut rows: Vec<(Vec<usize>, f64, f64)> = Vec::new();
+    let mut cur: Vec<usize> = Vec::new();
+    let (mut cur_w, mut cur_h) = (0.0f64, 0.0f64);
+    for &i in &order {
+        let (w, h) = size[i];
+        let next = if cur.is_empty() { w } else { cur_w + gap + w };
+        if !cur.is_empty() && next > usable_w + 1e-9 {
+            rows.push((std::mem::take(&mut cur), cur_w, cur_h));
+            cur_w = 0.0;
+            cur_h = 0.0;
+        }
+        cur_w = if cur.is_empty() { w } else { cur_w + gap + w };
+        cur_h = cur_h.max(h);
+        cur.push(i);
+    }
+    if !cur.is_empty() {
+        rows.push((cur, cur_w, cur_h));
+    }
+
+    let nr = rows.len() as f64;
+    let sum_h: f64 = rows.iter().map(|r| r.2).sum();
+    let avail_h = (y1 - y0) - 2.0 * gap;
+    // The fence has to hold the block, not just the first row of it.
+    if sum_h + gap * (nr - 1.0) > avail_h + 1e-9 {
+        return false;
+    }
+    let slack_y = (avail_h - sum_h - gap * (nr - 1.0)) / (nr + 1.0);
+
+    let mut y = y0 + gap + slack_y;
+    for (items, sum_w, row_h) in &rows {
+        let n_i = items.len() as f64;
+        let slack_x = ((usable_w - sum_w) / (n_i + 1.0)).max(0.15);
+        let mut x = x0 + gap + slack_x;
+        for &i in items {
+            let (w, h) = size[i];
+            nl.parts[i].x = x + w / 2.0;
+            nl.parts[i].y = y + (row_h - h) / 2.0 + h / 2.0;
+            x += w + slack_x;
+        }
+        y += row_h + gap + slack_y;
+    }
+
+    // Refine, but only as a wobble around the packing. Moves are relative to
+    // where the rows put each part, not to where the last accepted move left
+    // it: a random walk compounds, and 4000 steps of it drags a tidy row into
+    // a vertical line hugging the chip's right-hand pads.
+    let mut rects: Vec<(f64, f64, f64, f64)> = vec![(0.0, 0.0, 0.0, 0.0); nl.parts.len()];
+    let origin: Vec<(f64, f64)> = idxs.iter().map(|&i| (nl.parts[i].x, nl.parts[i].y)).collect();
+    for &i in idxs {
+        let (w, h) = size[i];
+        rects[i] = (
+            nl.parts[i].x - w / 2.0,
+            nl.parts[i].y - h / 2.0,
+            nl.parts[i].x + w / 2.0,
+            nl.parts[i].y + h / 2.0,
+        );
+    }
+    let mut rng = Rng(0x5eed_1a2b_3c4d_5e6f);
+    let mut cur = cost(nl, weights);
+    let steps = 4_000;
+    for step in 0..steps {
+        let t = 1.0 - step as f64 / steps as f64;
+        let temp = 0.02 + 2.0 * t * t * t;
+        let k = (rng.next() * idxs.len() as f64) as usize % idxs.len();
+        let i = idxs[k];
+        let (w, h) = size[i];
+        let reach = 0.3 + 0.9 * t;
+        let nx = (origin[k].0 + rng.range(-reach, reach)).clamp(x0 + gap + w / 2.0, x1 - gap - w / 2.0);
+        let ny = (origin[k].1 + rng.range(-reach, reach)).clamp(y0 + gap + h / 2.0, y1 - gap - h / 2.0);
+        let nr = (nx - w / 2.0, ny - h / 2.0, nx + w / 2.0, ny + h / 2.0);
+        let mut ok = true;
+        // Test with the solder-side gap already applied, or two parts can end
+        // up legally touching and still be a clearance violation: the pads are
+        // the copper, the box is only the footprint's extent.
+        let grown = (nr.0 - PAD_GAP, nr.1 - PAD_GAP, nr.2 + PAD_GAP, nr.3 + PAD_GAP);
+        for &j in idxs {
+            if j != i && overlaps(grown, rects[j]) {
+                ok = false;
+                break;
+            }
+        }
+        if !ok {
+            continue;
+        }
+        let old = (nl.parts[i].x, nl.parts[i].y);
+        let old_rect = rects[i];
+        nl.parts[i].x = nx;
+        nl.parts[i].y = ny;
+        rects[i] = nr;
+        let delta = cost(nl, weights) - cur;
+        if delta <= 0.0 || rng.next() < (-delta / temp).exp() {
+            cur += delta;
+        } else {
+            nl.parts[i].x = old.0;
+            nl.parts[i].y = old.1;
+            rects[i] = old_rect;
+        }
+    }
+    true
+}
+
+
+/// Push parts out of each other after the constructive pass.
+///
+/// The corridor layout places parts by arithmetic, not by testing: it computes
+/// a row position and trusts the row had room. When a corridor is shorter than
+/// the parts queued into it, the overflow lands on the chip. Teaching every
+/// branch of the layout about collisions would be a maze of special cases; one
+/// pass that checks each part once and slides it to the nearest free spot
+/// catches all of them. Small parts are placed last so they fill the gaps a
+/// big part would have swallowed.
+fn legalize(
+    nl: &mut Netlist,
+    movable: &[usize],
+    bounds: (f64, f64, f64, f64),
+    size: &[(f64, f64)],
+    occupied: &[Fixed],
+) -> usize {
+    let mut occ: Vec<(f64, f64, f64, f64)> =
+        occupied.iter().map(|f| (f.x0, f.y0, f.x1, f.y1)).collect();
+    let mut order = movable.to_vec();
+    order.sort_by(|&a, &b| {
+        (size[b].0 * size[b].1)
+            .partial_cmp(&(size[a].0 * size[a].1))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mut moved = 0;
+    let step = 0.5;
+    for &i in &order {
+        let (w, h) = size[i];
+        let (px, py) = (nl.parts[i].x, nl.parts[i].y);
+        let rect = |x: f64, y: f64| (x - w / 2.0, y - h / 2.0, x + w / 2.0, y + h / 2.0);
+        let free_at = |r: (f64, f64, f64, f64)| -> bool {
+            if r.0 < bounds.0 - 0.01
+                || r.1 < bounds.1 - 0.01
+                || r.2 > bounds.2 + 0.01
+                || r.3 > bounds.3 + 0.01
+            {
+                return false;
+            }
+            !occ
+                .iter()
+                .any(|o| overlaps((r.0 - PAD_GAP, r.1 - PAD_GAP, r.2 + PAD_GAP, r.3 + PAD_GAP), *o))
+        };
+        let cur = rect(px, py);
+        if free_at(cur) {
+            occ.push(cur);
+            continue;
+        }
+        // Search outward from where the constructive pass wanted it, so a part
+        // that only just misses gets nudged a millimetre instead of teleported
+        // into the nearest corner of the board.
+        let mut found: Option<(f64, f64)> = None;
+        let mut ring = step;
+        while ring <= 60.0 && found.is_none() {
+            let mut d = -ring;
+            while d <= ring + 1e-9 && found.is_none() {
+                for (x, y) in [(px + d, py - ring), (px + d, py + ring), (px - ring, py + d), (px + ring, py + d)] {
+                    if x - w / 2.0 < bounds.0 || x + w / 2.0 > bounds.2 || y - h / 2.0 < bounds.1 || y + h / 2.0 > bounds.3 {
+                        continue;
+                    }
+                    if free_at(rect(x, y)) {
+                        found = Some((x, y));
+                        break;
+                    }
+                }
+                d += step;
+            }
+            ring += step;
+        }
+        match found {
+            Some((x, y)) => {
+                nl.parts[i].x = x;
+                nl.parts[i].y = y;
+                moved += 1;
+                occ.push(rect(x, y));
+            }
+            // Nothing fits anywhere: leave it where it is, so the collision
+            // shows up as a DRC error instead of a part quietly disappearing
+            // off the board.
+            None => occ.push(cur),
+        }
+    }
+    moved
+}
+
 /// Place every part that has no explicit `@ x y`.
 ///
 /// Returns the number of parts it moved, so `build` can say so.
@@ -245,6 +461,68 @@ pub fn place(nl: &mut Netlist) -> usize {
     let mut size: Vec<(f64, f64)> = vec![(0.0, 0.0); nl.parts.len()];
     for (i, p) in nl.parts.iter().enumerate() {
         size[i] = extents(p);
+    }
+
+    let weights = prepare(nl);
+
+    // ── fenced groups ──────────────────────────────────────────────
+    // A region is a statement the wirelength objective cannot make: "this
+    // cluster lives here". So it is resolved first and unconditionally — the
+    // parts get packed into their rectangle, and that rectangle then becomes
+    // an obstacle the rest of the placer has to work around. Treating it as a
+    // soft preference would let a shorter net dissolve the fence.
+    let mut index_of: std::collections::HashMap<String, usize> = Default::default();
+    for (i, p) in nl.parts.iter().enumerate() {
+        index_of.insert(p.reference.clone(), i);
+    }
+    let mut fenced = vec![false; nl.parts.len()];
+    let mut fence_rects: Vec<(f64, f64, f64, f64)> = Vec::new();
+    for reg in nl.regions.clone() {
+        let members: Vec<usize> = nl
+            .groups
+            .iter()
+            .filter(|(g, _)| g == &reg.name)
+            .flat_map(|(_, refs)| refs.iter())
+            .filter_map(|r| index_of.get(r).copied())
+            .filter(|&i| !nl.parts[i].placed)
+            .collect();
+        if members.is_empty() {
+            continue;
+        }
+        let rect = (reg.x0, reg.y0, reg.x1, reg.y1);
+        if !pack_region(nl, &members, rect, &size, &weights) {
+            eprintln!(
+                "warning: region `{}` is too small for its {} parts; they fall back to the open board",
+                reg.name,
+                members.len()
+            );
+            continue;
+        }
+        for &i in &members {
+            fenced[i] = true;
+        }
+        fence_rects.push(rect);
+    }
+
+    // Anything fenced is settled; the rest of the placer must not touch it.
+    let todo: Vec<usize> = nl
+        .parts
+        .iter()
+        .enumerate()
+        .filter(|(i, p)| !p.placed && !fenced[*i])
+        .map(|(i, _)| i)
+        .collect();
+    if todo.is_empty() {
+        for (i, p) in nl.parts.iter_mut().enumerate() {
+            if fenced[i] {
+                // 0.1 mm, not 0.5: the solder gap is 0.6 mm, so rounding two
+                // neighbours by up to 0.25 each can close it.
+                p.x = (p.x * 10.0).round() / 10.0;
+                p.y = (p.y * 10.0).round() / 10.0;
+                p.placed = true;
+            }
+        }
+        return fenced.iter().filter(|x| **x).count();
     }
 
     // ── connectors on the edges ────────────────────────────────────
@@ -349,6 +627,54 @@ pub fn place(nl: &mut Netlist) -> usize {
             inner.3 = y0.min(inner.3);
         }
     }
+    // A fence hugging an edge takes that strip out of play, exactly like a
+    // connector parked on it — otherwise the corridors would be laid out over
+    // the room that was just reserved. Test against the board edge, not against
+    // the already-shrunk `inner`: once one fence has pulled `inner` in, every
+    // other fence looks like it is on that edge too, and a chain of them
+    // collapses the free area to a sliver.
+    let base = (EDGE, EDGE, bw - EDGE, bh - EDGE);
+    for &(x0, y0, x1, y1) in &fence_rects {
+        if x0 <= base.0 + 0.01 {
+            inner.0 = inner.0.max(x1 + LANE);
+        }
+        if x1 >= base.2 - 0.01 {
+            inner.2 = inner.2.min(x0 - LANE);
+        }
+        if y0 <= base.1 + 0.01 {
+            inner.1 = inner.1.max(y1 + LANE);
+        }
+        if y1 >= base.3 - 0.01 {
+            inner.3 = inner.3.min(y0 - LANE);
+        }
+    }
+    // A row of fences spanning the board is a band, and free space ends at it.
+    // This is worth detecting on its own: a band is the common case — power,
+    // USB and UI lined along one edge — and without it the main chip is centred
+    // straight into the band and then shoved aside by the legaliser, which looks
+    // like the constraint broke the layout.
+    if fence_rects.len() >= 2 {
+        let lo = fence_rects.iter().map(|f| f.1).fold(f64::MAX, f64::min);
+        let hi = fence_rects.iter().map(|f| f.1).fold(f64::MIN, f64::max);
+        if hi - lo <= 0.5 {
+            let mut spans: Vec<(f64, f64)> = fence_rects.iter().map(|f| (f.0, f.2)).collect();
+            spans.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+            let mut covered = 0.0;
+            let mut cur = spans[0];
+            for s in &spans[1..] {
+                if s.0 <= cur.1 {
+                    cur.1 = cur.1.max(s.1);
+                } else {
+                    covered += cur.1 - cur.0;
+                    cur = *s;
+                }
+            }
+            covered += cur.1 - cur.0;
+            if covered >= (inner.2 - inner.0) * 0.85 {
+                inner.3 = inner.3.min(lo - LANE);
+            }
+        }
+    }
     inner.0 += LANE;
     inner.1 += LANE;
     inner.2 -= LANE;
@@ -370,53 +696,30 @@ pub fn place(nl: &mut Netlist) -> usize {
         let (x, y) = (nl.parts[i].x, nl.parts[i].y);
         taken.push(Fixed { x0: x - w / 2.0 - PAD_GAP, y0: y - h / 2.0 - PAD_GAP, x1: x + w / 2.0 + PAD_GAP, y1: y + h / 2.0 + PAD_GAP });
     }
-
-    // ── constructive pass ──────────────────────────────────────────
-    // Packing in rows is what made the first version look like a shopping list:
-    // eight capacitors in a line along the top, nowhere near the chip they
-    // decouple. Instead every part is hung off the part it is actually wired to.
-    // ── constructive pass ──────────────────────────────────────────
-    // Packing in rows is what made the first version look like a shopping list:
-    // eight capacitors in a line along the top, nowhere near the chip they
-    // decouple. Instead every part is hung off the part it is actually wired to.
-    // The biggest chip takes the middle of the free area, then the rest are
-    // visited largest first and dropped into the first free spot in a spiral
-    // around their strongest partner. A 2-pin net counts triple, so a crystal
-    // load cap lands at the crystal and a current-limit resistor lands at its
-    // LED, while a rail that touches fifteen parts only breaks ties.
-
-    let mut index_of: std::collections::HashMap<String, usize> = Default::default();
-    for (i, p) in nl.parts.iter().enumerate() {
-        index_of.insert(p.reference.clone(), i);
+    // A fence is an obstacle as much as it is a container: the open-board
+    // packing must not drop a decoupling cap inside someone else's room.
+    for &(x0, y0, x1, y1) in &fence_rects {
+        taken.push(Fixed { x0, y0, x1, y1 });
     }
-    let mut settled = vec![false; nl.parts.len()];
-    for &(i, _) in &locks {
-        settled[i] = true;
-    }
-
-    let pad_n: Vec<usize> = nl.parts.iter().map(|p| p.spec.pads().len()).collect();
-    let pads_of = |i: usize| pad_n[i];
-    let mut order: Vec<usize> = free.clone();
-    order.sort_by(|&a, &b| pads_of(b).cmp(&pads_of(a)));
-
 
     // ── constructive pass ─────────────────────────────────────────
-    // Spiral packing around a partner produced clusters: every small part
-    // landed in the first hole near its mate, tore a notch in the neighbour,
-    // and the board ended up crowded in the middle with empty corners. Bands
-    // are the opposite trade: slightly worse wire length, but a board a person
-    // can read. The main chip takes the middle, the rest is sorted into the
-    // four corridors around it by which side of the chip they are wired to,
-    // and each corridor is filled in order.
-    let weights = prepare(nl);
-
-    let mut index_of: std::collections::HashMap<String, usize> = Default::default();
-    for (i, p) in nl.parts.iter().enumerate() {
-        index_of.insert(p.reference.clone(), i);
-    }
+    // Rows made the first version look like a shopping list: eight capacitors
+    // in a line along the top, nowhere near the chip they decouple. Spiral
+    // packing around a partner was the other extreme — every small part landed
+    // in the first hole near its mate, tore a notch in the neighbour, and the
+    // board ended up crowded in the middle with empty corners. Bands are the
+    // middle trade: slightly worse wire length, but a board a person can read.
+    // The main chip takes the middle, the rest is sorted into the four
+    // corridors around it by which side of the chip they are wired to, and
+    // each corridor is filled in order.
     let mut settled = vec![false; nl.parts.len()];
     for &(i, _) in &locks {
         settled[i] = true;
+    }
+    for (i, f) in fenced.iter().enumerate() {
+        if *f {
+            settled[i] = true;
+        }
     }
     let pad_n: Vec<usize> = nl.parts.iter().map(|p| p.spec.pads().len()).collect();
     let mut order: Vec<usize> = free.clone();
@@ -560,6 +863,13 @@ pub fn place(nl: &mut Netlist) -> usize {
     }
 
     // ── anneal ─────────────────────────────────────────────────────
+    // The constructive pass is a first guess and it does overflow, so nothing
+    // below may assume the parts are already disjoint.
+    let pushed = legalize(nl, &free, inner, &size, &taken);
+    if pushed > 0 {
+        eprintln!("         {} parts slid clear of their neighbours", pushed);
+    }
+
     // Moves are bounded by the free area, so the walk stays inside the board
     // instead of relying on a rejection test against the edge.
     let mut rects: Vec<(f64, f64, f64, f64)> = vec![(0.0, 0.0, 0.0, 0.0); nl.parts.len()];
@@ -591,6 +901,11 @@ pub fn place(nl: &mut Netlist) -> usize {
     let mut best_pos: Vec<(f64, f64)> = nl.parts.iter().map(|p| (p.x, p.y)).collect();
     let steps = 24_000;
     for step in 0..steps {
+        // Every part can be fenced away, and an empty walk indexes into an
+        // empty vector on the first step.
+        if free.is_empty() {
+            break;
+        }
         let t = 1.0 - step as f64 / steps as f64;
         // Temperature in millimetres of wire: high enough at the start to jump a
         // part across the board, low enough at the end to settle one grid step.
@@ -625,8 +940,8 @@ pub fn place(nl: &mut Netlist) -> usize {
     }
 
     for (i, p) in nl.parts.iter_mut().enumerate() {
-        p.x = (best_pos[i].0 * 2.0).round() / 2.0;
-        p.y = (best_pos[i].1 * 2.0).round() / 2.0;
+        p.x = (best_pos[i].0 * 10.0).round() / 10.0;
+        p.y = (best_pos[i].1 * 10.0).round() / 10.0;
         p.placed = true;
     }
     // Written straight back into the netlist so `pcbk place` can dump it and

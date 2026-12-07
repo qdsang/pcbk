@@ -256,17 +256,20 @@ pub fn to_kicad_pcb_with(b: &PlacedBoard, mask_clearance: f64) -> String {
         o.push_str(&format!("    (at {} {}{})\n", fmt_num(fp.x), fmt_num(fp.y), if fp.rot == 0.0 { String::new() } else { format!(" {}", fmt_num(fp.rot)) }));
         let smd = fp.pads.iter().all(|p| p.drill.is_none());
         o.push_str(&format!("    (attr {})\n", if smd { "smd" } else { "through_hole" }));
-        // Silkscreen must clear the copper. KiCad's own DRC flags
-        // `silk_over_copper` when a reference sits on a pad, so the ref is
-        // placed just outside the pad bounding box (in footprint-local coords),
-        // with a 1.2 mm margin for the 1 mm glyph height.
+        // Silkscreen must clear the copper. The same anchor the DRC and the
+        // Gerber writer use is written here, so what KiCad shows is what was
+        // checked — the old code computed its own position and disagreed with
+        // the checker by about a quarter of a millimetre, which is the whole
+        // difference between "clean" and "assembly may misread it".
+        let (tx, ty) = crate::gerber::reference_anchor(fp, &b.footprints, 1.0, &b.board);
+        let tw = crate::silk_font::width(&fp.reference, 1.0);
         let (bbox_x0, bbox_y0, bbox_x1, bbox_y1) = fp.pad_bbox();
-        let ref_y = (bbox_y0 - fp.y) - 1.2;
+        let ref_y = ty + 0.5 - fp.y;
         let val_y = (bbox_y1 - fp.y) + 1.2;
         o.push_str(&format!(
             "    (property \"Reference\" \"{}\"\n      (at {} {} 0)\n      (layer \"{}\")\n      (effects (font (size 1 1) (thickness 0.15)))\n    )\n",
             escape(&fp.reference),
-            fmt_num((bbox_x0 + bbox_x1) / 2.0 - fp.x),
+            fmt_num(tx + tw / 2.0 - fp.x),
             fmt_num(ref_y),
             fp.layer.silk()
         ));

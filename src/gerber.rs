@@ -539,6 +539,15 @@ pub(crate) fn reference_anchor(
         (cx - tw / 2.0, y1 + 0.45),
         (x0 - 0.4 - tw, cy - cap / 2.0),
         (x1 + 0.4, cy - cap / 2.0),
+        // Corners and a second ring: a 0402 wedged between two neighbours has
+        // no clear side at all, and giving up on the first four candidates is
+        // what put ink on a pad in the first place.
+        (x0 - 0.4 - tw, y0 - cap - 0.45),
+        (x1 + 0.4, y0 - cap - 0.45),
+        (x0 - 0.4 - tw, y1 + 0.45),
+        (x1 + 0.4, y1 + 0.45),
+        (cx - tw / 2.0, y0 - cap - 1.8),
+        (cx - tw / 2.0, y1 + 1.8),
     ];
 
     let hits = |r: (f64, f64, f64, f64)| -> bool {
