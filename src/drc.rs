@@ -84,7 +84,7 @@ impl DrcReport {
     }
 }
 
-fn pad_half(p: &AbsPad) -> (f64, f64) {
+pub(crate) fn pad_half(p: &AbsPad) -> (f64, f64) {
     (p.w / 2.0, p.h / 2.0)
 }
 

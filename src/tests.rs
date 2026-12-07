@@ -406,12 +406,14 @@ fn pour_outline_is_inset_and_rounded() {
     // 2 + 8 + 1 + 8 + 1 + 8 + 1 + 8 points
     assert_eq!(poly.len(), 37);
     for (x, y) in &poly {
-        assert!(*x >= 0.5 - 1e-9 && *x <= 39.5 + 1e-9, "outside inset: {x}");
-        assert!(*y >= 0.5 - 1e-9 && *y <= 29.5 + 1e-9, "outside inset: {y}");
+        // the pour keeps 0.6 mm off the edge: KiCad's own edge rule is 0.5 and
+        // compares with a tolerance that a pour sitting exactly there trips
+        assert!(*x >= 0.6 - 1e-9 && *x <= 39.4 + 1e-9, "outside inset: {x}");
+        assert!(*y >= 0.6 - 1e-9 && *y <= 29.4 + 1e-9, "outside inset: {y}");
     }
-    // 39 x 29 minus four fillet corners of radius 2.5
+    // 38.8 x 28.8 minus four fillet corners
     let a = crate::zone::area(&poly);
-    let expect = 39.0 * 29.0 - 4.0 * (2.5 * 2.5) * (1.0 - std::f64::consts::PI / 4.0);
+    let expect = 38.8 * 28.8 - 4.0 * (2.4 * 2.4) * (1.0 - std::f64::consts::PI / 4.0);
     assert!((a - expect).abs() < 1.0, "area {a} vs {expect}");
 }
 
@@ -456,7 +458,7 @@ fn board_file_carries_a_zone_definition() {
     let back = board::parse_board(&text).unwrap();
     let p = back.pour.expect("zone must survive a round trip");
     assert_eq!(p.net, "GND");
-    assert!((p.edge_clearance - 0.5).abs() < 1e-9);
+    assert!((p.edge_clearance - 0.6).abs() < 1e-9);
 }
 
 #[test]

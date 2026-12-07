@@ -159,8 +159,10 @@ pub fn to_svg(b: &PlacedBoard, scale: f64) -> String {
     for fp in &b.footprints {
         let (x0, y0, x1, y1) = fp.pad_bbox();
         let (x0, y0, x1, y1) = (x0 - 0.25, y0 - 0.25, x1 + 0.25, y1 + 0.25);
+        // A part is not just its pads: filling the body is what makes a render
+        // read as an assembled board instead of a field of gold rectangles.
         s.push_str(&format!(
-            "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"none\" stroke=\"#c9d1d9\" stroke-width=\"0.12\" stroke-opacity=\"0.45\"/>\n",
+            "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"#0d1013\" fill-opacity=\"0.62\" stroke=\"#c9d1d9\" stroke-width=\"0.12\" stroke-opacity=\"0.5\"/>\n",
             fmt_num(x0), fmt_num(y0), fmt_num(x1 - x0), fmt_num(y1 - y0)
         ));
     }

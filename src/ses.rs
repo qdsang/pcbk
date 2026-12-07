@@ -122,3 +122,65 @@ pub fn apply(b: &mut PlacedBoard, routes: &[Route], vias: &[SesVia]) {
         });
     }
 }
+
+/// A router that runs out of passes tends to leave the last hop on the other
+/// layer: two track ends at the same coordinates, one per side, with no via
+/// between them. Electrically that is an open circuit, and KiCad reports it as
+/// an unconnected item that looks like a routing failure rather than the one
+/// missing hole it is. Stitch those pairs and the board closes.
+///
+/// Only exact coincidences are stitched, never near ones: two tracks that meet
+/// within a track width are a different bug (a real gap) and papering over it
+/// with a via would hide it.
+pub fn stitch_vias(b: &mut PlacedBoard) -> usize {
+    let mut added = 0;
+    let ends: Vec<(usize, f64, f64, bool)> = b
+        .tracks
+        .iter()
+        .flat_map(|t| {
+            [(t.x1, t.y1), (t.x2, t.y2)]
+                .into_iter()
+                .map(move |(x, y)| (t.net, x, y, t.back))
+        })
+        .collect();
+
+    let mut fresh: Vec<(usize, f64, f64)> = Vec::new();
+    for &(net, x, y, back) in &ends {
+        if back {
+            continue;
+        }
+        let partner = ends.iter().find(|&&(n2, x2, y2, b2)| {
+            b2 && n2 == net && (x2 - x).abs() < 1e-6 && (y2 - y).abs() < 1e-6
+        });
+        if partner.is_none() {
+            continue;
+        }
+        // A via dropped on top of a through-hole pad leaves two drills in one
+        // spot, which every fab house flags. The pad already joins the layers.
+        let on_pad = b.footprints.iter().any(|f| {
+            f.pads.iter().any(|p| {
+                p.drill.is_some()
+                    && (p.x - x).abs() <= p.w / 2.0 + 0.1
+                    && (p.y - y).abs() <= p.h / 2.0 + 0.1
+            })
+        });
+        if on_pad {
+            continue;
+        }
+        let exists = b
+            .vias
+            .iter()
+            .any(|v| v.net == net && (v.x - x).abs() < 0.05 && (v.y - y).abs() < 0.05)
+            || fresh.iter().any(|&(n2, x2, y2)| n2 == net && (x2 - x).abs() < 0.05 && (y2 - y).abs() < 0.05);
+        if exists {
+            continue;
+        }
+        fresh.push((net, x, y));
+    }
+
+    for (net, x, y) in fresh {
+        b.vias.push(Via { x, y, size: 0.6, drill: 0.3, net });
+        added += 1;
+    }
+    added
+}

@@ -47,7 +47,10 @@ impl Default for Pour {
             top: true,
             bottom: false,
             clearance: 0.3,
-            edge_clearance: 0.5,
+            // KiCad's default edge rule is 0.5 mm, and a pour that sits exactly
+            // on it trips the check at some rounded corners. A tenth of margin
+            // costs nothing and keeps the file quiet in any viewer.
+            edge_clearance: 0.6,
             thermal_gap: 0.3,
             thermal_width: 0.4,
         }

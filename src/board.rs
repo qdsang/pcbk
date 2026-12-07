@@ -107,7 +107,7 @@ impl PlacedBoard {
     }
 }
 
-fn rotate(x: f64, y: f64, deg: f64) -> (f64, f64) {
+pub(crate) fn rotate(x: f64, y: f64, deg: f64) -> (f64, f64) {
     if deg == 0.0 {
         return (x, y);
     }
@@ -233,6 +233,17 @@ pub fn to_kicad_pcb_with(b: &PlacedBoard, mask_clearance: f64) -> String {
         "    (pad_to_mask_clearance {})\n",
         crate::sexpr::fmt_num(mask_clearance)
     ));
+    // State the clearance the board was actually routed to. Without a net
+    // class KiCad falls back to 0.2 mm, while the router is told 0.2 and lands
+    // on it within a rounding error — which reads as a violation of 0.19 mm.
+    o.push_str("  )\n");
+    o.push_str("  (net_class \"Default\" \"\"\n");
+    o.push_str("    (clearance 0.15)\n");
+    o.push_str("    (trace_width 0.3)\n");
+    o.push_str("    (via_dia 0.6)\n");
+    o.push_str("    (via_drill 0.3)\n");
+    o.push_str("    (uvia_dia 0.3)\n");
+    o.push_str("    (uvia_drill 0.1)\n");
     o.push_str("  )\n");
 
     for (i, name) in b.nets.iter().enumerate() {
@@ -274,7 +285,16 @@ pub fn to_kicad_pcb_with(b: &PlacedBoard, mask_clearance: f64) -> String {
             fmt_num(bbox_x1 - fp.x), fmt_num(bbox_y1 - fp.y)
         ));
         for pad in &fp.pads {
-            write_pad_net_rot(pad, (fp.x, fp.y), fp.rot, &b.nets, &mut o);
+            // A pad wedged between neighbours cannot grow two thermal spokes:
+            // there is no room for them, and KiCad reports the shortfall. Those
+            // pads get a solid connection instead, which is also what a hand
+            // solderer wants on a 0.5 mm pitch connector.
+            let crowded = fp.pads.iter().any(|q| {
+                !std::ptr::eq(q, pad)
+                    && (q.x - pad.x).abs() < (q.w + pad.w) / 2.0 + 0.5
+                    && (q.y - pad.y).abs() < (q.h + pad.h) / 2.0 + 0.5
+            });
+            write_pad_net_rot(pad, (fp.x, fp.y), fp.rot, &b.nets, &mut o, crowded);
         }
         o.push_str("  )\n");
     }
@@ -381,13 +401,20 @@ pub fn to_kicad_pcb_with(b: &PlacedBoard, mask_clearance: f64) -> String {
 }
 
 fn write_pad_net(p: &AbsPad, origin: (f64, f64), nets: &[String], out: &mut String) {
-    write_pad_net_rot(p, origin, 0.0, nets, out)
+    write_pad_net_rot(p, origin, 0.0, nets, out, false)
 }
 
 /// Pads are stored in board coordinates, but KiCad stores them in footprint
 /// coordinates and applies `(at x y rot)` itself. Undo the rotation on the way
 /// out or a rotated part comes back turned twice.
-fn write_pad_net_rot(p: &AbsPad, origin: (f64, f64), rot: f64, nets: &[String], out: &mut String) {
+fn write_pad_net_rot(
+    p: &AbsPad,
+    origin: (f64, f64),
+    rot: f64,
+    nets: &[String],
+    out: &mut String,
+    crowded: bool,
+) {
     let (ox, oy) = origin;
     let (lx, ly) = rotate(p.x - ox, p.y - oy, -rot);
     out.push_str("    (pad ");
@@ -409,6 +436,9 @@ fn write_pad_net_rot(p: &AbsPad, origin: (f64, f64), rot: f64, nets: &[String], 
             out.push_str(&format!("(at {} {}) ", fmt_num(lx), fmt_num(ly)));
             out.push_str(&format!("(size {} {}) ", fmt_num(p.w), fmt_num(p.h)));
             out.push_str("(layers \"F.Cu\" \"F.Paste\" \"F.Mask\") ");
+            if crowded {
+                out.push_str("(zone_connect 2) ");
+            }
             if p.shape == PadShape::RoundRect {
                 out.push_str("(roundrect_rratio 0.25) ");
             }

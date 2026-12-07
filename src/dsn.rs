@@ -46,13 +46,13 @@ pub fn export(b: &PlacedBoard, name: &str) -> String {
     o.push_str("  (structure\n");
     o.push_str("    (layer F.Cu\n      (type signal)\n      (property\n        (index 0)\n      )\n    )\n");
     o.push_str("    (layer B.Cu\n      (type signal)\n      (property\n        (index 1)\n      )\n    )\n");
+    // The router has no idea a bare board edge needs 0.3 mm of copper-free
+    // margin, and happily runs tracks along it. Hand it a boundary inset by
+    // that margin and the tracks come back legal without any post-processing.
+    const INSET: f64 = 0.55;
+    let (w, h) = (b.board.width - INSET, b.board.height - INSET);
     o.push_str("    (boundary\n      (path pcb 0");
-    for (x, y) in [
-        (0.0, 0.0),
-        (b.board.width, 0.0),
-        (b.board.width, b.board.height),
-        (0.0, b.board.height),
-    ] {
+    for (x, y) in [(INSET, INSET), (w, INSET), (w, h), (INSET, h)] {
         o.push_str(&format!("  {} {}", x_of(x), y_of(y)));
     }
     o.push_str(")\n    )\n");
@@ -87,26 +87,47 @@ pub fn export(b: &PlacedBoard, name: &str) -> String {
             continue;
         }
         images.push(&fp.lib_name);
-        let (x0, y0, x1, y1) = fp.pad_bbox();
+        // Image geometry is expressed in the footprint's own frame: the
+        // placement below carries the rotation, and the router applies it. A
+        // pin written in already-rotated board coordinates gets turned a
+        // second time, which puts every pad of a rotated part in the wrong
+        // place — the router then stops short of pads it believes are
+        // somewhere else, and the board comes back with a few nets torn.
+        let local = |x: f64, y: f64| crate::board::rotate(x - fp.x, y - fp.y, -fp.rot);
+        let mut bx: (f64, f64) = (f64::MAX, f64::MIN);
+        let mut by: (f64, f64) = (f64::MAX, f64::MIN);
+        for pad in &fp.pads {
+            let (lx, ly) = local(pad.x, pad.y);
+            for (cx, cy) in [
+                (lx - pad.w / 2.0, ly - pad.h / 2.0),
+                (lx + pad.w / 2.0, ly + pad.h / 2.0),
+            ] {
+                bx.0 = bx.0.min(cx);
+                bx.1 = bx.1.max(cx);
+                by.0 = by.0.min(cy);
+                by.1 = by.1.max(cy);
+            }
+        }
         o.push_str(&format!("    (image \"{}\"\n", fp.lib_name));
         o.push_str(&format!(
             "      (outline (path signal 100  {} {}  {} {}  {} {}  {} {}))\n",
-            u((x0 - fp.x) * 1000.0),
-            u(-(y0 - fp.y) * 1000.0),
-            u((x1 - fp.x) * 1000.0),
-            u(-(y0 - fp.y) * 1000.0),
-            u((x1 - fp.x) * 1000.0),
-            u(-(y1 - fp.y) * 1000.0),
-            u((x0 - fp.x) * 1000.0),
-            u(-(y1 - fp.y) * 1000.0)
+            u(bx.0 * 1000.0),
+            u(-by.0 * 1000.0),
+            u(bx.1 * 1000.0),
+            u(-by.0 * 1000.0),
+            u(bx.1 * 1000.0),
+            u(-by.1 * 1000.0),
+            u(bx.0 * 1000.0),
+            u(-by.1 * 1000.0)
         ));
         for pad in &fp.pads {
+            let (lx, ly) = local(pad.x, pad.y);
             o.push_str(&format!(
                 "      (pin {} {} {} {})\n",
                 pad_name(pad.w, pad.h, pad.drill.is_some()),
                 pad.number,
-                u((pad.x - fp.x) * 1000.0),
-                u(-(pad.y - fp.y) * 1000.0)
+                u(lx * 1000.0),
+                u(-ly * 1000.0)
             ));
         }
         o.push_str("    )\n");

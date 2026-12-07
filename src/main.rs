@@ -18,6 +18,7 @@ mod model;
 mod outline;
 mod schematic;
 mod ses;
+mod stitch;
 mod sexpr;
 mod silk_font;
 mod viz;
@@ -210,8 +211,13 @@ fn cmd_import_ses(args: &[String]) -> ExitCode {
     };
 
     let t0 = Instant::now();
-    let track_count = routes.iter().map(|r| r.pts.len().saturating_sub(1)).sum::<usize>();
+    
     ses::apply(&mut placed, &routes, &vias);
+    let stitched = ses::stitch_vias(&mut placed);
+    let (bridged, unclosed) = stitch::close_heads(&mut placed, 0.2);
+    for note in &unclosed {
+        eprintln!("  warning   {note}");
+    }
     let txt = board::to_kicad_pcb(&placed);
     if let Err(e) = write_out(&out, &txt) {
         eprintln!("import-ses: write {}: {}", out, e);
@@ -223,9 +229,11 @@ fn cmd_import_ses(args: &[String]) -> ExitCode {
         0
     };
     println!(
-        "  import    {} tracks, {} vias, {} fill polygons -> {}  ({:.1} ms)",
-        track_count,
-        vias.len(),
+        "  import    {} tracks (+{} bridged), {} vias (+{} stitched), {} fill polygons -> {}  ({:.1} ms)",
+        placed.tracks.len(),
+        bridged,
+        placed.vias.len(),
+        stitched,
         fill,
         out,
         t0.elapsed().as_secs_f64() * 1000.0
