@@ -36,7 +36,7 @@ fi
 
 if [ -n "$FR" ]; then
   "$FR" -de "$OUT.dsn" -do "$OUT.ses" -mp "$MAX_PASSES" \
-        --report "$OUT.route.json" --max-time "${MAX_TIME:-300}" 2>&1 \
+        --report="$OUT.route.json" --max-time "${MAX_TIME:-300}" 2>&1 \
     | grep -E "saved|unrouted" | sed 's/^.*INFO  /  route     /'
 else
   JAVA=${JAVA:-java}
@@ -52,3 +52,4 @@ fi
 
 $BIN import-ses "$OUT.kicad_pcb" "$OUT.ses" -o "${OUT}_routed.kicad_pcb"
 $BIN drc "${OUT}_routed.kicad_pcb" | tail -1
+$BIN check "${OUT}_routed.kicad_pcb" | tail -1

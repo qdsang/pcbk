@@ -26,6 +26,8 @@ const EDGE: f64 = 1.6;
 const LANE: f64 = 0.9;
 /// Footprints this close to a mounting hole would block the screw head.
 const HOLE_CLEAR: f64 = 2.2;
+/// Room a chip's pad columns keep free so the router can fan out.
+const ESCAPE: f64 = 1.3;
 
 /// Width and height of a footprint at its current rotation.
 fn extents(p: &Part) -> (f64, f64) {
@@ -204,6 +206,87 @@ struct Fixed {
     y1: f64,
 }
 
+
+/// Copper corridors a chip's two pad columns need to reach the rest of the
+/// board.
+///
+/// This is the one thing a placer keeps getting wrong and a router cannot fix:
+/// drop a row of decoupling capacitors flush against the chip's right-hand pads
+/// and every pin on that column has 0.37 mm of space between its neighbours,
+/// which is less than one trace plus two clearances. The pins are not congested,
+/// they are walled in. Every board house calls this fanout; the placer has to
+/// reserve the room before anything else is allowed to sit there.
+/// Remove one rectangle from a set, splitting it into the at most four
+/// rectangles that remain. This is what makes "reserve a corridor, then pack"
+/// possible: the corridors are just holes the packer never sees.
+fn subtract(
+    rects: Vec<(f64, f64, f64, f64)>,
+    hole: (f64, f64, f64, f64),
+) -> Vec<(f64, f64, f64, f64)> {
+    let mut out = Vec::new();
+    for r in rects {
+        if !overlaps(r, hole) {
+            out.push(r);
+            continue;
+        }
+        if hole.1 > r.1 {
+            out.push((r.0, r.1, r.2, hole.1));
+        }
+        if hole.3 < r.3 {
+            out.push((r.0, hole.3, r.2, r.3));
+        }
+        let (y0, y1) = (r.1.max(hole.1), r.3.min(hole.3));
+        if y0 < y1 {
+            if hole.0 > r.0 {
+                out.push((r.0, y0, hole.0, y1));
+            }
+            if hole.2 < r.2 {
+                out.push((hole.2, y0, r.2, y1));
+            }
+        }
+    }
+    out.retain(|q| q.2 - q.0 > 0.3 && q.3 - q.1 > 0.3);
+    out
+}
+
+fn escape_bands(p: &Part, escape: f64) -> Vec<(f64, f64, f64, f64)> {
+    let mut pts: Vec<(f64, f64)> = Vec::new();
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for pad in p.spec.pads() {
+        let (dx, dy) = crate::board::rotate(pad.x, pad.y, p.rot);
+        let (px, py) = (p.x + dx, p.y + dy);
+        pts.push((px, py));
+        x0 = x0.min(px - pad.w / 2.0);
+        x1 = x1.max(px + pad.w / 2.0);
+        y0 = y0.min(py - pad.h / 2.0);
+        y1 = y1.max(py + pad.h / 2.0);
+    }
+    if pts.is_empty() {
+        return Vec::new();
+    }
+    let cx = (x0 + x1) / 2.0;
+    let (mut l0, mut l1) = (f64::MAX, f64::MIN);
+    let (mut r0, mut r1) = (f64::MAX, f64::MIN);
+    for &(px, py) in &pts {
+        if px < cx - 0.5 {
+            l0 = l0.min(py);
+            l1 = l1.max(py);
+        } else if px > cx + 0.5 {
+            r0 = r0.min(py);
+            r1 = r1.max(py);
+        }
+    }
+    let mut out = Vec::new();
+    let m = escape / 2.0;
+    if l0 <= l1 {
+        out.push((x0 - escape, l0 - m, x0, l1 + m));
+    }
+    if r0 <= r1 {
+        out.push((x1, r0 - m, x1 + escape, r1 + m));
+    }
+    out
+}
+
 fn overlaps(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)) -> bool {
     a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3
 }
@@ -241,65 +324,99 @@ fn pack_region(
 ) -> bool {
     let (x0, y0, x1, y1) = r;
     let gap = LANE;
-    let mut order = idxs.to_vec();
-    order.sort_by(|&a, &b| {
-        let area_a = size[a].0 * size[a].1;
-        let area_b = size[b].0 * size[b].1;
-        area_b.partial_cmp(&area_a).unwrap_or(std::cmp::Ordering::Equal)
+
+    // The chip anchors the room. Everything else is packed into whatever
+    // rectangles survive once its body, its two fanout corridors and a lane
+    // around it are subtracted from the fence.
+    //
+    // The previous version packed rows first and moved parts out of the
+    // corridors afterwards. That cannot work: a corridor wall is one more
+    // obstacle in a room that was already full, so the part has nowhere to go
+    // and lands on a neighbour. Reserving first, packing second has an answer
+    // for every case — if it does not fit, the region really is too small.
+    let chip = idxs
+        .iter()
+        .copied()
+        .filter(|&i| nl.parts[i].spec.pads().len() >= 10)
+        .max_by_key(|&i| nl.parts[i].spec.pads().len());
+
+    let mut free: Vec<(f64, f64, f64, f64)> = vec![(x0 + gap, y0 + gap, x1 - gap, y1 - gap)];
+    let mut bands: Vec<(f64, f64, f64, f64)> = Vec::new();
+
+    if let Some(ci) = chip {
+        let (w, h) = size[ci];
+        if w + 2.0 * gap > (x1 - x0) || h + 2.0 * gap > (y1 - y0) {
+            return false;
+        }
+        // A module sits at the top of its room with the connectors below it,
+        // which is how the boards this models are drawn by hand.
+        let cx = (x0 + x1) / 2.0;
+        let cy = y0 + gap + h / 2.0;
+        nl.parts[ci].x = cx;
+        nl.parts[ci].y = cy;
+        free = subtract(
+            free,
+            (cx - w / 2.0 - PAD_GAP, cy - h / 2.0 - PAD_GAP, cx + w / 2.0 + PAD_GAP, cy + h / 2.0 + PAD_GAP),
+        );
+        bands = escape_bands(&nl.parts[ci], ESCAPE);
+        for b in &bands {
+            free = subtract(free, *b);
+        }
+    }
+
+    let mut rest: Vec<usize> = idxs.to_vec();
+    if let Some(ci) = chip {
+        rest.retain(|&i| i != ci);
+    }
+    rest.sort_by(|&a, &b| {
+        (size[b].0 * size[b].1)
+            .partial_cmp(&(size[a].0 * size[a].1))
+            .unwrap_or(std::cmp::Ordering::Equal)
     });
 
-    // Rows first, then spread both the rows and the items across the fence.
-    // Packing into the top-left corner leaves the bottom-right half of the
-    // rectangle empty, which reads as a hole in the board even though the
-    // constraint is satisfied; a person centres the block, and a fenced block
-    // is meant to read as one unit.
-    let usable_w = (x1 - x0) - 2.0 * gap;
-    let mut rows: Vec<(Vec<usize>, f64, f64)> = Vec::new();
-    let mut cur: Vec<usize> = Vec::new();
-    let (mut cur_w, mut cur_h) = (0.0f64, 0.0f64);
-    for &i in &order {
+    let mut placed_any = false;
+    for &i in &rest {
         let (w, h) = size[i];
-        let next = if cur.is_empty() { w } else { cur_w + gap + w };
-        if !cur.is_empty() && next > usable_w + 1e-9 {
-            rows.push((std::mem::take(&mut cur), cur_w, cur_h));
-            cur_w = 0.0;
-            cur_h = 0.0;
+        // Tightest rectangle that fits, top-left corner of it: a small cap ends
+        // up in a narrow slot beside the chip instead of in the open row below.
+        let mut best: Option<(usize, f64, f64, f64)> = None;
+        for (k, f) in free.iter().enumerate() {
+            if f.2 - f.0 >= w + PAD_GAP && f.3 - f.1 >= h + PAD_GAP {
+                let area = (f.2 - f.0) * (f.3 - f.1);
+                if best.map(|b| area < b.1).unwrap_or(true) {
+                    best = Some((k, area, f.0 + w / 2.0, f.1 + h / 2.0));
+                }
+            }
         }
-        cur_w = if cur.is_empty() { w } else { cur_w + gap + w };
-        cur_h = cur_h.max(h);
-        cur.push(i);
-    }
-    if !cur.is_empty() {
-        rows.push((cur, cur_w, cur_h));
-    }
-
-    let nr = rows.len() as f64;
-    let sum_h: f64 = rows.iter().map(|r| r.2).sum();
-    let avail_h = (y1 - y0) - 2.0 * gap;
-    // The fence has to hold the block, not just the first row of it.
-    if sum_h + gap * (nr - 1.0) > avail_h + 1e-9 {
-        return false;
-    }
-    let slack_y = (avail_h - sum_h - gap * (nr - 1.0)) / (nr + 1.0);
-
-    let mut y = y0 + gap + slack_y;
-    for (items, sum_w, row_h) in &rows {
-        let n_i = items.len() as f64;
-        let slack_x = ((usable_w - sum_w) / (n_i + 1.0)).max(0.15);
-        let mut x = x0 + gap + slack_x;
-        for &i in items {
-            let (w, h) = size[i];
-            nl.parts[i].x = x + w / 2.0;
-            nl.parts[i].y = y + (row_h - h) / 2.0 + h / 2.0;
-            x += w + slack_x;
+        let Some((k, _, px, py)) = best else {
+            return false;
+        };
+        nl.parts[i].x = px;
+        nl.parts[i].y = py;
+        placed_any = true;
+        let grown = (px - w / 2.0 - PAD_GAP, py - h / 2.0 - PAD_GAP, px + w / 2.0 + PAD_GAP, py + h / 2.0 + PAD_GAP);
+        let f = free.remove(k);
+        let mut pieces: Vec<(f64, f64, f64, f64)> = Vec::new();
+        if grown.1 > f.1 {
+            pieces.push((f.0, f.1, f.2, grown.1));
         }
-        y += row_h + gap + slack_y;
+        if grown.3 < f.3 {
+            pieces.push((f.0, grown.3, f.2, f.3));
+        }
+        let (ty0, ty1) = (f.1.max(grown.1), f.3.min(grown.3));
+        if ty0 < ty1 {
+            if grown.0 > f.0 {
+                pieces.push((f.0, ty0, grown.0, ty1));
+            }
+            if grown.2 < f.2 {
+                pieces.push((grown.2, ty0, f.2, ty1));
+            }
+        }
+        free.extend(pieces);
+        free.retain(|q| q.2 - q.0 > 0.3 && q.3 - q.1 > 0.3);
     }
+    let _ = placed_any;
 
-    // Refine, but only as a wobble around the packing. Moves are relative to
-    // where the rows put each part, not to where the last accepted move left
-    // it: a random walk compounds, and 4000 steps of it drags a tidy row into
-    // a vertical line hugging the chip's right-hand pads.
     let mut rects: Vec<(f64, f64, f64, f64)> = vec![(0.0, 0.0, 0.0, 0.0); nl.parts.len()];
     let origin: Vec<(f64, f64)> = idxs.iter().map(|&i| (nl.parts[i].x, nl.parts[i].y)).collect();
     for &i in idxs {
@@ -319,6 +436,10 @@ fn pack_region(
         let temp = 0.02 + 2.0 * t * t * t;
         let k = (rng.next() * idxs.len() as f64) as usize % idxs.len();
         let i = idxs[k];
+        // The chip anchors the corridors; moving it would move the walls.
+        if Some(i) == chip {
+            continue;
+        }
         let (w, h) = size[i];
         let reach = 0.3 + 0.9 * t;
         let nx = (origin[k].0 + rng.range(-reach, reach)).clamp(x0 + gap + w / 2.0, x1 - gap - w / 2.0);
@@ -331,6 +452,12 @@ fn pack_region(
         let grown = (nr.0 - PAD_GAP, nr.1 - PAD_GAP, nr.2 + PAD_GAP, nr.3 + PAD_GAP);
         for &j in idxs {
             if j != i && overlaps(grown, rects[j]) {
+                ok = false;
+                break;
+            }
+        }
+        for b in &bands {
+            if overlaps(grown, *b) {
                 ok = false;
                 break;
             }

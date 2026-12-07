@@ -822,3 +822,50 @@ fn a_part_in_two_groups_is_an_error() {
     let err = model::parse_netlist(src).unwrap_err();
     assert!(err.contains("also"), "{}", err);
 }
+
+/// A board can pass every geometric rule and still be broken: two pads with no
+/// copper between them is an open circuit, and "too far apart" is not a DRC
+/// violation. This is the check that catches the case a router leaves behind,
+/// so it must fail before the track exists and pass once one is drawn.
+#[test]
+fn a_net_with_no_copper_between_its_pads_reads_as_open() {
+    use crate::board::{AbsPad, PlacedBoard, PlacedFp, Track};
+    use crate::footprint::{Layer, PadShape};
+    use crate::model::BoardSpec;
+
+    let fp = |r: &str, x: f64| PlacedFp {
+        reference: r.into(),
+        value: "1k".into(),
+        lib_name: "R_0603".into(),
+        x,
+        y: 10.0,
+        rot: 0.0,
+        layer: Layer::Front,
+        pads: vec![AbsPad { number: "1".into(), x, y: 10.0, w: 1.0, h: 1.0, shape: PadShape::Rect, drill: None, net: 1 }],
+    };
+    let mut b = PlacedBoard {
+        board: BoardSpec { width: 40.0, height: 20.0, thickness: 1.6, corner_r: 0.0 },
+        pour: None,
+        tracks: Vec::new(),
+        vias: Vec::new(),
+        nets: vec![String::new(), "SIG".into()],
+        holes: Vec::new(),
+        copper_top: Vec::new(),
+        copper_bottom: Vec::new(),
+        footprints: vec![fp("R1", 8.0), fp("R2", 24.0)],
+    };
+    let open = crate::connect::check(&b);
+    assert_eq!(open.unrouted.len(), 1, "two pads, no copper, one open");
+    assert_eq!(open.unrouted[0].net, "SIG");
+    assert_eq!(open.unrouted[0].groups.len(), 2);
+
+    b.tracks.push(Track { x1: 8.0, y1: 10.0, x2: 24.0, y2: 10.0, width: 0.3, back: false, net: 1 });
+    let joined = crate::connect::check(&b);
+    assert!(joined.is_clean(), "one track across both pads closes the net");
+
+    // A track that stops 2 mm short must not pass: that is the exact failure
+    // this check exists for.
+    b.tracks[0].x2 = 20.0;
+    let short = crate::connect::check(&b);
+    assert_eq!(short.unrouted.len(), 1, "a track that stops short leaves the net open");
+}

@@ -6,6 +6,7 @@
 //! or a 2 GB install.
 
 mod board;
+mod connect;
 mod drc;
 mod dsn;
 mod fill;
@@ -54,7 +55,8 @@ fn usage() -> String {
         "",
         "USAGE:",
         "  pcbk build <netlist.nl> -o <out.kicad_pcb> [--drc] [--json]",
-        "  pcbk drc <file.kicad_pcb> [--json] [--clearance 0.15]",
+        "  pcbk drc <file.kicad_pcb> [--json] [--clearance 0.15]
+  pcbk check <file.kicad_pcb> [--json]       # every net one piece of copper",
         "  pcbk inspect <file.kicad_pcb> [--json]",
         "  pcbk parse <file.kicad_pcb>          # L0 syntax check only",
         "  pcbk svg <file.kicad_pcb> -o <out.svg> [--scale 10]",
@@ -103,6 +105,7 @@ fn main() -> ExitCode {
     match args[0].as_str() {
         "build" => cmd_build(&args),
         "drc" => cmd_drc(&args),
+        "check" => cmd_check(&args),
         "inspect" => cmd_inspect(&args),
         "parse" => cmd_parse(&args),
         "svg" => cmd_svg(&args),
@@ -392,6 +395,77 @@ fn cmd_drc(args: &[String]) -> ExitCode {
     }
 
     if report.ok() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
+}
+
+fn cmd_check(args: &[String]) -> ExitCode {
+    let Some(path) = args.get(1).filter(|a| !a.starts_with('-')) else {
+        eprintln!("check: missing <file.kicad_pcb>");
+        return ExitCode::from(2);
+    };
+    let src = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("check: cannot read {}: {}", path, e);
+            return ExitCode::FAILURE;
+        }
+    };
+    let b = match board::parse_board(&src) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("check: parse failed: {}", e);
+            return ExitCode::FAILURE;
+        }
+    };
+    let report = connect::check(&b);
+    if has_flag(args, "--json") {
+        let j = serde_json::json!({
+            "ok": report.is_clean(),
+            "nets": report.checked,
+            "orphan_tracks": report.orphan,
+            "dangling_ends": report.dangling.iter().map(|(x, y, n)| serde_json::json!({
+                "x": x, "y": y, "net": n,
+            })).collect::<Vec<_>>(),
+            "unrouted": report.unrouted.iter().map(|u| serde_json::json!({
+                "net": u.net,
+                "groups": u.groups,
+                "pairs": u.pairs(),
+            })).collect::<Vec<_>>(),
+        });
+        println!("{}", serde_json::to_string_pretty(&j).unwrap());
+    } else {
+        println!(
+            "check  {} tracks, {} vias, {} nets with two or more pads",
+            b.tracks.len(),
+            b.vias.len(),
+            report.checked
+        );
+        if report.orphan > 0 {
+            println!("  [net]  {} tracks have no net (ghost copper)", report.orphan);
+        }
+        for u in &report.unrouted {
+            println!("  [open] {:<10} {}", u.net, u.pairs().join("  ;  "));
+        }
+        if !report.dangling.is_empty() {
+            println!("  [dangling] {} track ends stop in mid-air:", report.dangling.len());
+            for (x, y, n) in report.dangling.iter().take(12) {
+                let name = b.nets.get(*n).cloned().unwrap_or_default();
+                println!("      at ({:.2}, {:.2}) net {}", x, y, name);
+            }
+            if report.dangling.len() > 12 {
+                println!("      ... and {} more", report.dangling.len() - 12);
+            }
+        }
+        if report.is_clean() {
+            println!("RESULT: CONNECTED ({} nets, 0 open)", report.checked);
+        } else {
+            println!("RESULT: OPEN ({} nets, {} not connected)", report.checked, report.unrouted.len());
+        }
+    }
+    if report.is_clean() {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)
