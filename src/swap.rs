@@ -89,15 +89,11 @@ pub fn untangle(nl: &mut Netlist) -> usize {
         // far point could not be resolved, silently lost its net. On the ESP32
         // board that quietly unwired J2.3 (EN) and J2.15 (GND), and nothing
         // downstream noticed because a pad with no net is not a violation.
+        // Strip only the pins this permutation claims, then write the plan
+        // back. Pins it does not claim — anything on a net with three or more
+        // ends, whose far point cannot be resolved — were never removed, so
+        // they must not be re-added either.
         let planned: Vec<String> = plan.iter().map(|(p, _)| p.clone()).collect();
-        let mut keep: Vec<(String, String)> = Vec::new();
-        for net in nl.nets.iter() {
-            for (r, p) in &net.pins {
-                if r == &reference && !planned.contains(p) {
-                    keep.push((p.clone(), net.name.clone()));
-                }
-            }
-        }
         for net in nl.nets.iter_mut() {
             net.pins
                 .retain(|(r, p)| !(r == &reference && planned.contains(p)));
@@ -106,11 +102,6 @@ pub fn untangle(nl: &mut Netlist) -> usize {
             if let Some(net) = nl.nets.iter_mut().find(|n| n.name == net_name) {
                 net.pins.push((reference.clone(), pin));
                 moved += 1;
-            }
-        }
-        for (pin, net_name) in keep {
-            if let Some(net) = nl.nets.iter_mut().find(|n| n.name == net_name) {
-                net.pins.push((reference.clone(), pin));
             }
         }
     }

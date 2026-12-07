@@ -985,3 +985,60 @@ fn a_swap_keeps_pins_it_does_not_permute() {
         "GND keeps its header pin"
     );
 }
+
+/// The audit compares the *source* netlist with the board, so a pad that lost
+/// its net is caught even though DRC and `check` both see nothing wrong.
+#[test]
+fn a_board_that_dropped_a_pin_fails_the_audit() {
+    let src = "board 40 30\npart R1 1k 0603\npart R2 1k 0603\nnet A R1.1 R2.1\n";
+    let nl = model::parse_netlist(src).unwrap();
+    let mut b = board::from_netlist(&nl);
+    assert!(crate::audit::run(&nl, &b).ok());
+
+    for fp in b.footprints.iter_mut() {
+        if fp.reference == "R2" {
+            for pad in fp.pads.iter_mut() {
+                pad.net = 0;
+            }
+        }
+    }
+    let r = crate::audit::run(&nl, &b);
+    assert!(!r.ok(), "a pad with no net must fail the audit");
+    assert!(r.unconnected.iter().any(|p| p == "R2.1"));
+}
+
+/// A swap may move a net to a different pin of the same part; the number of
+/// pins each net owns on that part has to stay the same.
+#[test]
+fn a_swap_permutes_nets_without_changing_their_counts() {
+    let src = "board 40 30\n\
+        part J1 1x2 hdr:1x2 \n\
+        part U1 STM32G0 soic:8:p1.27:w5.4:l0.5\n\
+        net GND U1.1 U1.8 J1.2\n\
+        net SIG U1.2 J1.1\n\
+        swap J1 1 2\n";
+    let mut nl = model::parse_netlist(src).unwrap();
+    let before: Vec<(String, usize)> = nl.nets.iter().map(|n| (n.name.clone(), n.pins.len())).collect();
+    crate::swap::untangle(&mut nl);
+    let after: Vec<(String, usize)> = nl.nets.iter().map(|n| (n.name.clone(), n.pins.len())).collect();
+    assert_eq!(before, after, "swap changed net membership");
+}
+
+/// The node example had three pads walled in by the chip's own pad rows: the
+/// escape lane needs 0.9 mm and placement had left 0.96 mm of gap, so every
+/// router run ended with unconnected nets. Placement now pushes such a part
+/// clear and the board has to come out with a lane at every pad.
+#[test]
+fn the_node_example_has_a_lane_at_every_pad() {
+    let mut nl = model::parse_netlist(include_str!("../examples/node.nl")).unwrap();
+    crate::place::place(&mut nl);
+    crate::place::open_lanes(&mut nl);
+    let b = board::from_netlist(&nl);
+    let rt = crate::routability::run(&b, 0.9, 0.15, 0.2);
+    assert!(
+        rt.blocked.is_empty(),
+        "{} pads still have no lane: {:?}",
+        rt.blocked.len(),
+        rt.blocked.iter().map(|x| x.label.clone()).collect::<Vec<_>>()
+    );
+}

@@ -5,6 +5,7 @@
 //! Everything is CLI-first so an agent can drive it without a GUI, a license,
 //! or a 2 GB install.
 
+mod audit;
 mod board;
 mod connect;
 mod drc;
@@ -111,6 +112,7 @@ fn main() -> ExitCode {
         "build" => cmd_build(&args),
         "drc" => cmd_drc(&args),
         "check" => cmd_check(&args),
+        "audit" => cmd_audit(&args),
         "routability" => cmd_routability(&args),
         "inspect" => cmd_inspect(&args),
         "parse" => cmd_parse(&args),
@@ -257,6 +259,7 @@ fn cmd_import_ses(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+
 fn cmd_build(args: &[String]) -> ExitCode {
     let Some(input) = args.get(1).filter(|a| !a.starts_with('-')) else {
         eprintln!("build: missing <netlist.nl>");
@@ -289,11 +292,47 @@ fn cmd_build(args: &[String]) -> ExitCode {
     if auto > 0 {
         println!("  place     {} parts auto-placed", auto);
     }
+    // The swap rewrites which net sits on which pin. Snapshot the counts first
+    // so a permutation that quietly drops a pin is caught here, before it can
+    // reach a board where nothing downstream would see it.
+    let before: Vec<(String, usize)> = nl
+        .nets
+        .iter()
+        .map(|n| (n.name.clone(), n.pins.len()))
+        .collect();
     let swapped = swap::untangle(&mut nl);
+    let after: Vec<(String, usize)> = nl
+        .nets
+        .iter()
+        .map(|n| (n.name.clone(), n.pins.len()))
+        .collect();
+    if before != after {
+        let lost: Vec<String> = before
+            .iter()
+            .filter_map(|(name, n)| {
+                let now = after.iter().find(|(m, _)| m == name).map(|(_, k)| *k).unwrap_or(0);
+                (now != *n).then(|| format!("{}: {} -> {}", name, n, now))
+            })
+            .collect();
+        eprintln!("error: swap changed net membership: {}", lost.join(", "));
+        return ExitCode::FAILURE;
+    }
     if swapped > 0 {
         println!("  swap      {} pins reassigned to remove crossings", swapped);
     }
     let stats = nl.stats();
+    // Push parts that lost their escape lane out of the way before the board is
+    // frozen. A placement that walls a pin in is not a cosmetic problem: it is
+    // a pin no router can ever connect.
+    let walled = place::open_lanes(&mut nl);
+    if !walled.is_empty() {
+        eprintln!(
+            "error: {} pins still have no lane out after moving their parts: {}",
+            walled.len(),
+            walled.iter().take(6).cloned().collect::<Vec<_>>().join(", ")
+        );
+        return ExitCode::FAILURE;
+    }
     let placed = board::from_netlist(&nl);
 
     // Every pin the netlist names must exist on the board with that net. A pad
@@ -394,6 +433,72 @@ fn cmd_build(args: &[String]) -> ExitCode {
     if report.ok() && lost.is_empty() {
         ExitCode::SUCCESS
     } else {
+        ExitCode::from(1)
+    }
+}
+
+fn cmd_audit(args: &[String]) -> ExitCode {
+    let Some(nl_path) = args.get(1).filter(|a| !a.starts_with('-')) else {
+        eprintln!("audit: missing <netlist.nl>");
+        return ExitCode::from(2);
+    };
+    let Some(pcb_path) = args.get(2).filter(|a| !a.starts_with('-')) else {
+        eprintln!("audit: missing <board.kicad_pcb>");
+        return ExitCode::from(2);
+    };
+    let src = match fs::read_to_string(nl_path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("audit: cannot read {}: {}", nl_path, e);
+            return ExitCode::FAILURE;
+        }
+    };
+    let nl = match model::parse_netlist(&src) {
+        Ok(n) => n,
+        Err(e) => {
+            eprintln!("audit: netlist error: {}", e);
+            return ExitCode::FAILURE;
+        }
+    };
+    let bsrc = match fs::read_to_string(pcb_path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("audit: cannot read {}: {}", pcb_path, e);
+            return ExitCode::FAILURE;
+        }
+    };
+    let b = match board::parse_board(&bsrc) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("audit: board parse: {}", e);
+            return ExitCode::FAILURE;
+        }
+    };
+    let r = audit::run(&nl, &b);
+    println!(
+        "audit  {} pins in netlist, {} on the board  (parts {}, nets {})",
+        r.pins,
+        r.placed,
+        b.footprints.len(),
+        b.nets.len().saturating_sub(1)
+    );
+    for line in r.absent.iter().take(10) {
+        println!("  no pad  {}", line);
+    }
+    for line in r.unconnected.iter().take(10) {
+        println!("  no net  {}", line);
+    }
+    for line in r.mismatch.iter().take(10) {
+        println!("  count   {}", line);
+    }
+    for line in r.extra.iter().take(10) {
+        println!("  extra   {}", line);
+    }
+    if r.ok() {
+        println!("RESULT: AUDIT PASS (every netlist pin is on the board under its net)");
+        ExitCode::SUCCESS
+    } else {
+        println!("RESULT: AUDIT FAIL");
         ExitCode::from(1)
     }
 }

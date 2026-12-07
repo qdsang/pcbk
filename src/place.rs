@@ -1076,3 +1076,95 @@ pub fn place(nl: &mut Netlist) -> usize {
     let _ = (cur, best);
     free.len()
 }
+
+/// Parts that lost their escape lane must not reach the router: a pad walled in
+/// on all four sides cannot be routed on any number of layers, because the very
+/// first hop has to leave the pad. Move the offending part away from the
+/// neighbour that blocks it, a step at a time, and rebuild the board to re-probe.
+pub fn open_lanes(nl: &mut crate::model::Netlist) -> Vec<String> {
+    const STEP: f64 = 1.2;
+    const TRIES: usize = 12;
+    const GAP: f64 = 0.6;
+
+    fn box_of(p: &crate::model::Part) -> (f64, f64, f64, f64) {
+        let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        for pad in p.spec.pads() {
+            let (dx, dy) = crate::board::rotate(pad.x, pad.y, p.rot);
+            let (px, py) = (p.x + dx, p.y + dy);
+            x0 = x0.min(px - pad.w / 2.0);
+            x1 = x1.max(px + pad.w / 2.0);
+            y0 = y0.min(py - pad.h / 2.0);
+            y1 = y1.max(py + pad.h / 2.0);
+        }
+        (x0, y0, x1, y1)
+    }
+
+    let mut last = Vec::new();
+    for _ in 0..TRIES {
+        let b = crate::board::from_netlist(nl);
+        let rt = crate::routability::run(&b, 0.9, 0.15, 0.2);
+        if rt.blocked.is_empty() {
+            return Vec::new();
+        }
+        last = rt.blocked.iter().map(|x| format!("{}.{}", x.label, x.net)).collect();
+
+        let mut done: Vec<String> = Vec::new();
+        for blk in &rt.blocked {
+            let refd = blk.label.split('.').next().unwrap_or("").to_string();
+            if done.contains(&refd) {
+                continue;
+            }
+            done.push(refd.clone());
+            let Some(i) = nl.parts.iter().position(|p| p.reference == refd) else { continue };
+            let near = blk.nearest.split('.').next().unwrap_or("");
+            let away: Vec<(f64, f64)> = {
+                let (px, py) = (nl.parts[i].x, nl.parts[i].y);
+                let t = nl.parts.iter().find(|p| p.reference == near).map(|p| (p.x, p.y));
+                let (ox, oy) = match t {
+                    Some((tx, ty)) => (px - tx, py - ty),
+                    None => (1.0, 0.0),
+                };
+                if ox.abs() < 0.01 && oy.abs() < 0.01 {
+                    vec![(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)]
+                } else if ox.abs() >= oy.abs() {
+                    let sx = ox.signum();
+                    vec![(sx, 0.0), (0.0, 1.0), (0.0, -1.0), (-sx, 0.0)]
+                } else {
+                    let sy = oy.signum();
+                    vec![(0.0, sy), (1.0, 0.0), (-1.0, 0.0), (0.0, -sy)]
+                }
+            };
+            let others: Vec<(f64, f64, f64, f64)> = nl
+                .parts
+                .iter()
+                .enumerate()
+                .filter(|(k, _)| *k != i)
+                .map(|(_, p)| box_of(p))
+                .collect();
+            let mut moved = false;
+            for (ux, uy) in away {
+                let nx = nl.parts[i].x + ux * STEP;
+                let ny = nl.parts[i].y + uy * STEP;
+                nl.parts[i].x = nx;
+                nl.parts[i].y = ny;
+                let bx = box_of(&nl.parts[i]);
+                let grown = (bx.0 - GAP, bx.1 - GAP, bx.2 + GAP, bx.3 + GAP);
+                let inside = bx.0 >= 1.6 && bx.1 >= 1.6 && bx.2 <= nl.board.width - 1.6 && bx.3 <= nl.board.height - 1.6;
+                let clashes = others.iter().any(|o| {
+                    grown.0 < o.2 && o.0 < grown.2 && grown.1 < o.3 && o.1 < grown.3
+                });
+                if inside && !clashes {
+                    moved = true;
+                    break;
+                }
+                nl.parts[i].x = nx - ux * STEP;
+                nl.parts[i].y = ny - uy * STEP;
+            }
+            if !moved {
+                // No room to step aside; leave it and let the caller report.
+                continue;
+            }
+        }
+    }
+    last
+}

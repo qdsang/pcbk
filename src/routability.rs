@@ -21,6 +21,11 @@ pub struct Pad {
     pub w: f64,
     pub h: f64,
     pub net: usize,
+    /// Which footprint this pad belongs to. Two pads of the same part are
+    /// spaced by the package, not by placement: the 0.75 mm between two 0603
+    /// pads is where a trace actually goes, so counting a neighbour pad of the
+    /// same part as a wall reports a part that is perfectly routable.
+    pub fp: usize,
 }
 
 /// Half-width of a trace plus the clearance it needs: the copper a lane has to
@@ -31,7 +36,7 @@ fn lane_half(clearance: f64, width: f64) -> f64 {
 
 fn gather(b: &PlacedBoard) -> Vec<Pad> {
     let mut out = Vec::new();
-    for fp in &b.footprints {
+    for (fi, fp) in b.footprints.iter().enumerate() {
         if fp.layer != Layer::Front && fp.layer != Layer::Back {
             continue;
         }
@@ -47,6 +52,7 @@ fn gather(b: &PlacedBoard) -> Vec<Pad> {
                 w,
                 h,
                 net: pad.net,
+                fp: fi,
             });
         }
     }
@@ -112,7 +118,7 @@ pub fn run(b: &PlacedBoard, escape: f64, clearance: f64, width: f64) -> Report {
             let outside = x0 < edge || y0 < edge || x1 > bw - edge || y1 > bh - edge;
             let mut hit = outside;
             for (j, q) in pads.iter().enumerate() {
-                if i == j {
+                if i == j || p.fp == q.fp {
                     continue;
                 }
                 let g = box_gap(x0, y0, x1, y1, q);

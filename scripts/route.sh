@@ -23,6 +23,10 @@ MAX_PASSES=${MAX_PASSES:-100}
 
 mkdir -p "$(dirname "$OUT")"
 $BIN build "$NL" -o "$OUT.kicad_pcb"
+# Every pin the netlist names must be a pad on this board. This runs before
+# routing: a pin lost in placement or in the swap cannot be routed later, and
+# nothing downstream would report it.
+$BIN audit "$NL" "$OUT.kicad_pcb"
 $BIN routability "$OUT.kicad_pcb" | tail -1
 $BIN dsn "$OUT.kicad_pcb" -o "$OUT.dsn"
 rm -f "$OUT.ses"
@@ -54,3 +58,5 @@ fi
 $BIN import-ses "$OUT.kicad_pcb" "$OUT.ses" -o "${OUT}_routed.kicad_pcb"
 $BIN drc "${OUT}_routed.kicad_pcb" | tail -1
 $BIN check "${OUT}_routed.kicad_pcb" | tail -1
+# Re-run on the routed board: import has to carry every net through.
+$BIN audit "$NL" "${OUT}_routed.kicad_pcb" | tail -1

@@ -64,6 +64,7 @@ pcbk 只做这三件事，把渲染、拖拽、布线器全部砍掉。**它不�
 | `build <nl> -o <pcb>` | 网表 → 板文件，`--drc` 顺带自检 |
 | `drc <pcb>` | 检查任意 KiCad 板文件（包括别人画的） |
 | `check <pcb>` | 连通性：每个网络是不是一整块铜 |
+| `audit <nl> <pcb>` | 网表每个脚是否在板上、网络对不对 |
 | `routability <pcb>` | 每个焊盘能不能出线，被谁堵住 |
 | `3d <pcb> -o <svg>` | 等轴测 3D 预览 |
 | `panel <pcb> -o <out>` | 拼板：`--cols 2 --rows 2 --gap 3 --rail 5` |
@@ -348,23 +349,61 @@ fastroute 的 `--diagnose` 是判这句的：它把每个未布网络单独放�
 | 被墙死的焊盘 | **6 / 156** | 0 / 156 |
 | 未连网络 | 2 / 42 | 0 / 42 |
 
-`build` 现在会自动跑这一句，有问题直接警告并把焊盘名字列出来，不用等布完看图：
+两点校准，都是被实测数据纠出来的：同封装的两个焊盘之间不算墙（0603 两颗焊盘间那 0.75 mm 正是走线的地方，当成墙会把完全可布的小电阻报成死件）；探测长度 0.9 mm 而器件间隙只有 0.96 mm 时必须判堵，`node` 例板就是这么死的——C6.1、R3.1 被芯片自己的焊盘列压到 0.96 mm 处，三个焊盘四面无路，布线器跑十几轮仍是 3 条未连。
+
+`build` 现在会自动跑这一句；不是只警告，而是**先把器件挪开**：对每个被墙死的焊盘，沿远离阻挡者的方向按 1.2 mm 步进，四个方向逐一试，要求不越板边、不与别的器件压叠，重建板再探，最多 12 轮。
 
 ```
-warning: 6 of 156 pads have no lane out (R1.1, C4.1, C5.1); `pcbk routability out.kicad_pcb` lists them
+25 parts slid clear of their neighbours
+RESULT: ROUTABLE (every pad has at least one side with a lane)
+```
+
+挪不动就失败退出，不出半成品：
+
+```
+error: 3 pins still have no lane out after moving their parts: C6.1, R3.1, R4.2
 ```
 
 ### 脚序完整性
 
 交换引脚（`swap`）会把同一器件的几个脚按网络重排，以减少交叉。重排只对"两端网络"有意义 —— 有三端以上的网络（GND、EN）没有唯一的对端可对齐，不参与重排。第一版实现在重写这些脚时，先把整颗器件的脚从所有网络里删掉、再只写回参与重排的那部分，于是不参与的脚连同网络一起消失。
 
-这不是 DRC 能发现的问题：没有网络的焊盘不是违规，它只是不再属于任何铜。ESP32 例板上 `J2.3`（EN）和 `J2.15`（GND）就是这样被静默断开的，而 `check` 照样报 0 open —— 因为检查器也只看到"这两个焊盘没有网络"。
+这不是 DRC 能发现的问题：没有网络的焊盘不是违规，它只是不再属于任何铜。ESP32 例板上 `J2.3`（EN）、`J2.15`（GND）、`J3.1`（3V3）、`J3.15`（GND）四颗脚就是这样被静默断开的，而 `check` 照样报 0 open —— 因为检查器也只看到"这几个焊盘没有网络"。
+
+两次修都栽在同一处细节上，值得记下来：第一次修只删"参与重排的脚"，但写完后又把没参与重排的脚推回网络一遍，于是 GND 从 24 脚变成 26 脚；第二次才对齐成"删多少写多少"。`build` 里那句 `swap changed net membership` 就是在这中间拦下来的 —— 如果没有它，重复的脚会以两块同名铜的形式进板，照样跑得通、照样报绿。
 
 修法是把删除范围收窄到真正参与重排的脚，其余脚原样保留。另加一道校验：`build` 结束后逐个核对网表里的每个 `ref.pin` 是否在板上带着对应网络，缺一个就报错并以非零退出。
 
 ```
-error: 2 pins named in the netlist are not on the board: J2.3 (EN), J2.15 (GND)
+error: 4 pins named in the netlist are not on the board: J2.3 (EN), J2.15 (GND), J3.1 (3V3)
 ```
+
+再往下是 `pcbk audit`，它拿**原始网表文件**和成品板再对一遍，不依赖 build 过程中的任何中间状态：
+
+```bash
+pcbk audit examples/esp32dev_regions.nl build/j2r_routed.kicad_pcb
+# audit  128 pins in netlist, 128 on the board  (parts 27, nets 42)
+# RESULT: AUDIT PASS (every netlist pin is on the board under its net)
+```
+
+比对口径是每个 `(器件, 网络)` 的脚数，而不是脚号 —— `swap` 的任务就是把网络在排针脚之间挪位置，脚号必然变；不变量是"这个网络在这颗器件上占几只脚"。旧板在这里会直接点名：
+
+```
+no net  J2.3
+no net  J2.15
+count   J3 on 3V3: netlist 1, board 0
+count   J3 on GND: netlist 1, board 0
+```
+
+三道关卡现在是这样分工的：
+
+| 关卡 | 问题 | 时机 |
+|---|---|---|
+| `swap changed net membership` | 重排把脚弄丢或弄重 | `build` 内，交换前后计数比对 |
+| `N pins ... not on the board` | 板上有脚没网络 | `build` 结束前，逐脚核对 |
+| `pcbk audit` | 原始网表 vs 成品板 | `route.sh` 布线前后各一次 |
+
+`scripts/audit.py` 是同一口径的**第二套独立实现**（Python，不调用 `pcbk` 任何解析器），用来交叉验证 Rust 侧没有自证其说。
 
 ### 连通性：`pcbk check`
 
