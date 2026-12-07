@@ -413,6 +413,7 @@ pub fn to_kicad_pcb_with(b: &PlacedBoard, mask_clearance: f64) -> String {
     o
 }
 
+#[allow(dead_code)]
 fn write_pad_net(p: &AbsPad, origin: (f64, f64), nets: &[String], out: &mut String) {
     write_pad_net_rot(p, origin, 0.0, nets, out, false)
 }

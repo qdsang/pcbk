@@ -402,9 +402,7 @@ pub fn parse_netlist(src: &str) -> Result<Netlist, String> {
             ));
         }
     }
-    let mut nl = Netlist { board, parts, nets, pour, pin_names, title, holes, swap };
-    auto_place(&mut nl);
-    Ok(nl)
+    Ok(Netlist { board, parts, nets, pour, pin_names, title, holes, swap })
 }
 
 fn strip_comment(line: &str) -> &str {
@@ -414,89 +412,3 @@ fn strip_comment(line: &str) -> &str {
     }
 }
 
-/// Deterministic two-pass placement:
-///   1. greedily wrap parts into rows by their pad bounding box,
-///   2. distribute each row evenly across the usable width, and spread the
-///      rows evenly down the usable height.
-///
-/// Same netlist always yields the same coordinates (byte-stable output), and
-/// the result actually uses the board area instead of piling everything in one
-/// corner — which also keeps clearances honest.
-pub fn auto_place(nl: &mut Netlist) {
-    let margin = 4.0;
-    let gap = 1.5;
-    let usable_w = (nl.board.width - margin * 2.0).max(1.0);
-    let usable_h = (nl.board.height - margin * 2.0).max(1.0);
-
-    let mut order: Vec<usize> = nl
-        .parts
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| !p.placed)
-        .map(|(i, _)| i)
-        .collect();
-    order.sort_by(|a, b| nl.parts[*a].reference.cmp(&nl.parts[*b].reference));
-    if order.is_empty() {
-        return;
-    }
-
-    // pass 1: rows
-    struct Item {
-        idx: usize,
-        w: f64,
-        h: f64,
-        x0: f64,
-        y0: f64,
-    }
-    let mut rows: Vec<Vec<Item>> = Vec::new();
-    let mut row: Vec<Item> = Vec::new();
-    let mut row_w = 0.0;
-    for idx in order {
-        let (x0, y0, x1, y1) = nl.parts[idx].spec.extent();
-        let it = Item { idx, w: x1 - x0, h: y1 - y0, x0, y0 };
-        let extra = if row.is_empty() { it.w } else { row_w + gap + it.w };
-        if !row.is_empty() && extra > usable_w {
-            rows.push(std::mem::take(&mut row));
-            row_w = it.w;
-        } else {
-            row_w = extra;
-        }
-        row.push(it);
-    }
-    if !row.is_empty() {
-        rows.push(row);
-    }
-
-    // pass 2: vertical distribution
-    let total_h: f64 = rows.iter().map(|r| r.iter().map(|i| i.h).fold(0.0, f64::max)).sum();
-    let n_rows = rows.len() as f64;
-    let v_gap = if n_rows > 1.0 {
-        ((usable_h - total_h) / (n_rows - 1.0)).clamp(gap, 20.0)
-    } else {
-        0.0
-    };
-    let block_h = total_h + v_gap * (n_rows - 1.0);
-    let mut y = margin + ((usable_h - block_h) / 2.0).max(0.0);
-
-    for r in &rows {
-        let row_h = r.iter().map(|i| i.h).fold(0.0, f64::max);
-        let sum_w: f64 = r.iter().map(|i| i.w).sum();
-        let n = r.len() as f64;
-        // even spacing: n+1 gaps, capped so parts don't drift to the extremes
-        let h_gap = if n > 0.0 {
-            ((usable_w - sum_w) / (n + 1.0)).clamp(gap, 15.0)
-        } else {
-            gap
-        };
-        let used = sum_w + h_gap * (n + 1.0);
-        let mut x = margin + ((usable_w - used) / 2.0).max(0.0) + h_gap;
-        for it in r {
-            let vert_offset = (row_h - it.h) / 2.0;
-            nl.parts[it.idx].x = x - it.x0;
-            nl.parts[it.idx].y = y + vert_offset - it.y0;
-            nl.parts[it.idx].placed = true;
-            x += it.w + h_gap;
-        }
-        y += row_h + v_gap;
-    }
-}

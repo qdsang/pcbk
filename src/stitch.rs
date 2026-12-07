@@ -83,6 +83,7 @@ fn half_of(p: &AbsPad) -> (f64, f64) {
     }
 }
 
+#[allow(dead_code)]
 fn inside(p: &AbsPad, pt: (f64, f64), slack: f64) -> bool {
     let (hx, hy) = half_of(p);
     (pt.0 - p.x).abs() <= hx + slack && (pt.1 - p.y).abs() <= hy + slack
