@@ -52,7 +52,15 @@ fn seg_seg(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) -> f64 {
 /// the widths involved. Using the pad *centre* instead would let a segment run
 /// straight over a long pad's body and still look clear.
 fn seg_pad(a: (f64, f64), c: (f64, f64), p: &AbsPad) -> f64 {
+    seg_pad_inset(a, c, p, 0.0)
+}
+
+/// Same, against the pad shrunk by `inset`. Touching a pad's edge is not a
+/// connection: KiCad needs copper that actually lies inside the shape, and a
+/// segment that grazes the outline reads as "stopped next to the pad".
+fn seg_pad_inset(a: (f64, f64), c: (f64, f64), p: &AbsPad, inset: f64) -> f64 {
     let (hx, hy) = half_of(p);
+    let (hx, hy) = ((hx - inset).max(0.01), (hy - inset).max(0.01));
     let steps = (((c.0 - a.0).powi(2) + (c.1 - a.1).powi(2)).sqrt() / 0.1).ceil().max(2.0) as usize;
     let mut best = f64::MAX;
     for i in 0..=steps {
@@ -139,7 +147,7 @@ pub fn close_heads(b: &mut PlacedBoard, clearance: f64) -> (usize, Vec<String>) 
         let reached = b
             .tracks
             .iter()
-            .any(|t| t.net == p.net && seg_pad((t.x1, t.y1), (t.x2, t.y2), p) < 0.01);
+            .any(|t| t.net == p.net && seg_pad_inset((t.x1, t.y1), (t.x2, t.y2), p, 0.12) < 0.01);
         if reached {
             continue;
         }

@@ -93,8 +93,8 @@ part J1 USB-C           fp:usbc @ 40 45.5
 part SW1 EN             fp:tact @ 48 35
 part SW2 BOOT           fp:tact @ 62 35
 
-part R1 10k 0603 @ 12 6
-part R2 10k 0603 @ 12 14
+part R1 10k 0603 @ 26 6
+part R2 10k 0603 @ 26 14
 part R3 5k1 0603 @ 18 6
 part R4 5k1 0603 @ 18 10
 part R5 10k 0603 @ 53 14
@@ -102,8 +102,8 @@ part R6 1k  0603 @ 61 14
 part R7 1k  0603 @ 67 20
 part R8 10k 0603 @ 24 24
 
-part C1 1uF  0805 @ 12 10
-part C2 100n 0603 @ 12 18
+part C1 1uF  0805 @ 26 10
+part C2 100n 0603 @ 26 18
 part C3 10uF 0805 @ 53 6
 part C4 100n 0603 @ 53 10
 part C5 22p  0603 @ 18 14
