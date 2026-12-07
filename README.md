@@ -303,6 +303,30 @@ swap J3 2 3 4 5 6 7 8 9 10 11 12 13 14
 
 *去掉全部坐标后自动布局 + 布线：主芯片居中，排针立边，GPIO 平行扇出。*
 
+### 布局后端
+
+`build` 默认走上面那套走廊布局。想换全局优化的结果，可以交给 [boardc](https://github.com/owahltinez/boardc)——Rust 写的无界面 PCB 编译器，MIT。
+
+```
+cargo install boardc --root .tools/boardc
+bash scripts/boardc_build.sh examples/esp32dev.nl build/esp32
+```
+
+`scripts/boardc_place.py` 把网表变成 boardc 的 spec，锁住连接器（`BOARDC_LOCK="J1 J2 J3"` 可改），跑 `boardc place --floorplan`，再把 x/y/旋转写回网表。坐标要换算：boardc 用 nm 加 Y 向上，pcbk 用 mm 加 Y 向下。
+
+两条约束值得说：
+
+- **只给真去耦电容加邻近约束**。两脚、一脚 GND、一脚电源的，绑到驱动那条电源的芯片上（3mm）。第一版给所有两脚器件都加了，结果整块板挤进 U1 左上角——wirelength 本身就在收拢器件，再叠一条"靠近"只会收得更狠。
+- **晶振单独绑主芯片**（6mm）。它只连负载电容和地、不连芯片，光靠线长放不动它，会掉到板角。
+
+实测同一份 ESP32 网表（27 器件 / 156 pad / 42 net）：DRC 0 error、2 条丝印压焊盘 warning，布局本身 0.46 秒。
+
+![两种布局](docs/placer_compare.png)
+
+*左：走廊布局；右：boardc floorplanner。右边收得更紧，但两者下半块板都空着。*
+
+这个对比暴露了根子：HPWL 类目标函数的最优解就是往连接中心收敛，和"铺满板面"是相反方向。手写坐标好看，是因为人把"CH340 挨 USB-C、LDO 挨电源入口、排针按功能分组"这些电路常识编码了进去。自动布局要接近手工水平，缺的不是更快的布线器，是这些人为约束——下一步是让网表能声明分组和区域，布局器按区域放。
+
 ### 两层怎么分工
 
 先说结论：**GND 不进 DSN 的 network**。铺铜已经把它每一只脚连上了，再交给布线器去连一遍，它会把半块板的空间花在几十条原地打转的短线上，那些线头停在平面中间，看着就是"布线失败"。
