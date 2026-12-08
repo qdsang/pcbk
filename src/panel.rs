@@ -79,7 +79,7 @@ pub fn build(b: &PlacedBoard, cols: usize, rows: usize, gap: f64, rail: f64) -> 
                 x2: t.x2 + dx,
                 y2: t.y2 + dy,
                 width: t.width,
-                back: t.back,
+                layer: t.layer,
                 net: t.net,
             });
         }
@@ -98,7 +98,7 @@ pub fn build(b: &PlacedBoard, cols: usize, rows: usize, gap: f64, rail: f64) -> 
     }
 
     PlacedBoard {
-        board: BoardSpec { width: pw, height: ph, thickness: b.board.thickness, corner_r: 0.0 },
+        board: BoardSpec { width: pw, height: ph, thickness: b.board.thickness, corner_r: 0.0, layers: b.board.layers },
         pour: b.pour.clone(),
         tracks,
         vias,
@@ -106,6 +106,7 @@ pub fn build(b: &PlacedBoard, cols: usize, rows: usize, gap: f64, rail: f64) -> 
         holes,
         copper_top,
         copper_bottom,
+        copper_inner: Vec::new(),
         footprints,
     }
 }

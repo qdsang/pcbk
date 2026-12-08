@@ -100,7 +100,10 @@ fn seg_dist(px: f64, py: f64, x1: f64, y1: f64, x2: f64, y2: f64) -> f64 {
 
 /// Copper rectangles for one side of the board, already free of stranded
 /// slivers. Empty when the board has no pour.
-pub fn fill(b: &PlacedBoard, p: &Pour, back: bool) -> Vec<Vec<(f64, f64)>> {
+/// `layer` is the copper layer being poured, matching `Track.layer`: 0 = F.Cu,
+/// 1/2 = the inner pair, 3 = B.Cu. An inner pour only sees through-hole pads —
+/// a surface pad has no copper there — and the tracks routed on that layer.
+pub fn fill(b: &PlacedBoard, p: &Pour, layer: u8) -> Vec<Vec<(f64, f64)>> {
     let poly = crate::zone::outline(b, p);
     if poly.len() < 3 {
         return Vec::new();
@@ -119,7 +122,7 @@ pub fn fill(b: &PlacedBoard, p: &Pour, back: bool) -> Vec<Vec<(f64, f64)>> {
     for fp in &b.footprints {
         for pad in &fp.pads {
             // surface pads only exist on the top; through holes on both
-            if back && pad.drill.is_none() {
+            if layer != 0 && pad.drill.is_none() {
                 continue;
             }
             let (hw, hh) = (pad.w / 2.0, pad.h / 2.0);
@@ -141,7 +144,7 @@ pub fn fill(b: &PlacedBoard, p: &Pour, back: bool) -> Vec<Vec<(f64, f64)>> {
     // the plane and needs no gap
     let mut segs: Vec<(f64, f64, f64, f64, f64)> = Vec::new();
     for t in &b.tracks {
-        if t.back != back || t.net == p.net_index {
+        if t.layer != layer || t.net == p.net_index {
             continue;
         }
         segs.push((t.x1, t.y1, t.x2, t.y2, t.width / 2.0 + p.clearance + MARGIN));
@@ -192,7 +195,7 @@ pub fn fill(b: &PlacedBoard, p: &Pour, back: bool) -> Vec<Vec<(f64, f64)>> {
         }
     }
 
-    let seeds = seed_cells(b, p, nx, ny);
+    let seeds = seed_cells(b, p, nx, ny, layer);
     prune(&mut grid, nx, ny, &seeds);
 
     // Sealed voids. A pad in the middle of the plane is enclosed by its own
@@ -466,7 +469,7 @@ pub fn contours(grid: &[u8], nx: usize, ny: usize) -> Vec<Vec<(f64, f64)>> {
 }
 
 /// Grid cells that belong to the poured net's pads, used as flood seeds.
-fn seed_cells(b: &PlacedBoard, p: &Pour, nx: usize, ny: usize) -> Vec<usize> {
+fn seed_cells(b: &PlacedBoard, p: &Pour, nx: usize, ny: usize, layer: u8) -> Vec<usize> {
     let mut out = Vec::new();
     for pad in crate::zone::poured_pads(b, p) {
         for (x0, y0, x1, y1) in crate::zone::thermal_spokes(pad, p) {
@@ -474,6 +477,23 @@ fn seed_cells(b: &PlacedBoard, p: &Pour, nx: usize, ny: usize) -> Vec<usize> {
             let i1 = ((x1 / CELL).ceil() as usize).min(nx.saturating_sub(1));
             let j0 = (y0 / CELL).floor().max(0.0) as usize;
             let j1 = ((y1 / CELL).ceil() as usize).min(ny.saturating_sub(1));
+            for j in j0..=j1 {
+                for i in i0..=i1 {
+                    out.push(j * nx + i);
+                }
+            }
+        }
+    }
+    // An inner-layer plane has no pads of its own to start from — every
+    // surface pad lives on an outer layer — so the stitching vias are the only
+    // copper that reaches it. Without them the flood never starts and the
+    // plane comes out empty.
+    if layer == 1 || layer == 2 {
+        for v in b.vias.iter().filter(|v| v.net == p.net_index) {
+            let i0 = ((v.x - 0.5) / CELL).floor().max(0.0) as usize;
+            let i1 = (((v.x + 0.5) / CELL).ceil() as usize).min(nx.saturating_sub(1));
+            let j0 = ((v.y - 0.5) / CELL).floor().max(0.0) as usize;
+            let j1 = (((v.y + 0.5) / CELL).ceil() as usize).min(ny.saturating_sub(1));
             for j in j0..=j1 {
                 for i in i0..=i1 {
                     out.push(j * nx + i);

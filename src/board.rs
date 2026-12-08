@@ -13,6 +13,27 @@ use crate::sexpr::{self, fmt_num};
 
 pub const FORMAT_VERSION: &str = "20240108";
 
+/// Copper layer names, indexed the way `Track.layer` is.
+pub fn layer_name(l: u8) -> &'static str {
+    match l {
+        0 => "F.Cu",
+        1 => "In1.Cu",
+        2 => "In2.Cu",
+        _ => "B.Cu",
+    }
+}
+
+/// Parse a KiCad copper layer name back into a `Track.layer` index.
+pub fn layer_index(name: &str) -> Option<u8> {
+    match name {
+        "F.Cu" => Some(0),
+        "In1.Cu" => Some(1),
+        "In2.Cu" => Some(2),
+        "B.Cu" => Some(3),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AbsPad {
     pub number: String,
@@ -63,7 +84,9 @@ pub struct Track {
     pub x2: f64,
     pub y2: f64,
     pub width: f64,
-    pub back: bool,
+    /// Copper layer: 0 = F.Cu, 1 = In1.Cu, 2 = In2.Cu, 3 = B.Cu. A two-layer
+    /// board only ever uses 0 and 3, so `layer == 3` is what `back` used to mean.
+    pub layer: u8,
     /// index into `nets`; the pour must not clear its own net's tracks.
     pub net: usize,
 }
@@ -96,6 +119,10 @@ pub struct PlacedBoard {
     /// a board straight out of `build`, which has an outline but no fill yet.
     pub copper_top: Vec<Vec<(f64, f64)>>,
     pub copper_bottom: Vec<Vec<(f64, f64)>>,
+    /// Inner-layer copper (the ground plane on a four-layer board). Kept apart
+    /// from the outer two because a renderer that mixed them would show the
+    /// plane on a side where it does not exist.
+    pub copper_inner: Vec<Vec<(f64, f64)>>,
 }
 
 impl PlacedBoard {
@@ -177,7 +204,9 @@ pub fn from_netlist(nl: &Netlist) -> PlacedBoard {
     PlacedBoard {
         board: nl.board.clone(), nets, footprints, pour,
         tracks: Vec::new(), vias: Vec::new(), holes: nl.holes.clone(),
-        copper_top: Vec::new(), copper_bottom: Vec::new(),
+        copper_top: Vec::new(),
+        copper_bottom: Vec::new(),
+        copper_inner: Vec::new(),
     }
 }
 
@@ -219,6 +248,13 @@ pub fn to_kicad_pcb_with(b: &PlacedBoard, mask_clearance: f64) -> String {
     // pads reference them.
     o.push_str("  (layers\n");
     o.push_str("    (0 \"F.Cu\" signal)\n");
+    if b.board.layers >= 4 {
+        // KiCad numbers the inner copper pair 1 and 2. Declaring them here is
+        // what lets a router accept segments on them and a board house stack
+        // them; without it KiCad silently drops every inner-layer segment.
+        o.push_str("    (1 \"In1.Cu\" signal)\n");
+        o.push_str("    (2 \"In2.Cu\" signal)\n");
+    }
     o.push_str("    (31 \"B.Cu\" signal)\n");
     o.push_str("    (34 \"B.Paste\" user)\n");
     o.push_str("    (35 \"F.Paste\" user)\n");
@@ -352,14 +388,14 @@ pub fn to_kicad_pcb_with(b: &PlacedBoard, mask_clearance: f64) -> String {
         // copper was never declared, so the second layer was bare and every
         // island the signal tracks cut out of the top had nowhere to go. Two
         // sides means two zones, each with its own stored copper.
-        for back in [false, true] {
-            if if back { pour.bottom } else { pour.top } == false {
+        for (cu, enabled) in [(0u8, pour.top), (3u8, pour.bottom), (1u8, b.board.layers >= 4)] {
+            if !enabled {
                 continue;
             }
             if poly.len() < 3 {
                 break;
             }
-            let layer = if back { "B.Cu" } else { "F.Cu" };
+            let layer = crate::board::layer_name(cu);
             o.push_str(&format!(
                 "  (zone\n    (net {}) (net_name \"{}\")\n    (layer \"{}\")\n    (hatch edge 0.5)\n    (connect_pads (clearance {}))\n    (min_thickness 0.25)\n    (filled_areas_thickness no)\n    (fill yes (thermal_gap {}) (thermal_bridge_width {}))\n    (polygon\n      (pts\n",
                 pour.net_index,
@@ -377,7 +413,7 @@ pub fn to_kicad_pcb_with(b: &PlacedBoard, mask_clearance: f64) -> String {
             // Copper, computed here instead of by KiCad's ZONE_FILLER. Written
             // as one polygon per merged run; KiCad draws them as stored and
             // does not refill on load.
-            for ring in crate::fill::fill(b, pour, back) {
+            for ring in crate::fill::fill(b, pour, cu) {
                 o.push_str(&format!("    (filled_polygon\n      (layer \"{}\")\n      (pts\n", layer));
                 for &(x, y) in &ring {
                     o.push_str(&format!("        (xy {} {})\n", fmt_num(x), fmt_num(y)));
@@ -400,7 +436,7 @@ pub fn to_kicad_pcb_with(b: &PlacedBoard, mask_clearance: f64) -> String {
         o.push_str(&format!(
             "  (segment (start {} {}) (end {} {}) (width {}) (layer \"{}\") (net {}) (uuid \"00000000-0000-0000-0000-{:012x}\"))\n",
             fmt_num(t.x1), fmt_num(t.y1), fmt_num(t.x2), fmt_num(t.y2),
-            fmt_num(t.width), if t.back { "B.Cu" } else { "F.Cu" }, t.net,
+            fmt_num(t.width), layer_name(t.layer), t.net,
             hash_uuid(t.x1, t.y1, t.x2)
         ));
     }
@@ -629,10 +665,11 @@ pub fn parse_board(src: &str) -> Result<PlacedBoard, String> {
     let pour = parse_zone(&root, &nets);
     // Whatever the pour filled with, both layers, so `svg` can show the plane
     // without recomputing it and disagreeing with the file on disk.
-    let (mut copper_top, mut copper_bottom) = (Vec::new(), Vec::new());
+    let (mut copper_top, mut copper_bottom, mut copper_inner) =
+        (Vec::new(), Vec::new(), Vec::new());
     for z in root.children("zone") {
         for fp in z.children("filled_polygon") {
-            let back = fp.child("layer").and_then(|l| l.arg_str(1)) == Some("B.Cu");
+            let name = fp.child("layer").and_then(|l| l.arg_str(1)).unwrap_or("F.Cu");
             let Some(pts) = fp.child("pts") else { continue };
             let ring: Vec<(f64, f64)> = pts
                 .children("xy")
@@ -640,7 +677,11 @@ pub fn parse_board(src: &str) -> Result<PlacedBoard, String> {
                 .filter_map(|p| Some((p.arg_f64(1)?, p.arg_f64(2)?)))
                 .collect();
             if ring.len() >= 3 {
-                if back { copper_bottom.push(ring) } else { copper_top.push(ring) }
+                match name {
+                    "B.Cu" => copper_bottom.push(ring),
+                    "In1.Cu" | "In2.Cu" => copper_inner.push(ring),
+                    _ => copper_top.push(ring),
+                }
             }
         }
     }
@@ -653,7 +694,11 @@ pub fn parse_board(src: &str) -> Result<PlacedBoard, String> {
         tracks.push(Track {
             x1, y1, x2, y2,
             width: t.child("width").and_then(|w| w.arg_f64(1)).unwrap_or(0.25),
-            back: t.child("layer").and_then(|l| l.arg_str(1)) == Some("B.Cu"),
+            layer: t
+                .child("layer")
+                .and_then(|l| l.arg_str(1))
+                .and_then(layer_index)
+                .unwrap_or(0),
             net: t.child("net").and_then(|n| n.arg_f64(1)).unwrap_or(0.0) as usize,
         });
     }
@@ -669,8 +714,40 @@ pub fn parse_board(src: &str) -> Result<PlacedBoard, String> {
         });
     }
 
+    // The layer table is the source of truth for the stack: KiCad writes it,
+    // and a four-layer file simply has In1.Cu / In2.Cu in it. Counting them
+    // beats trusting a side-channel field that any external tool would ignore.
+    let layers = root
+        .child("layers")
+        .map(|t| {
+            let mut n = 0u8;
+            for s in t.children("") {
+                let _ = s;
+            }
+            // `children("")` is not a thing; walk the raw list instead.
+            match t.as_list() {
+                Some(v) => {
+                    for e in v.iter() {
+                        if let Some(i) = e.arg_str(1) {
+                            if i == "In1.Cu" || i == "In2.Cu" {
+                                n += 1;
+                            }
+                        }
+                    }
+                }
+                None => {}
+            }
+            n
+        })
+        .unwrap_or(0);
     Ok(PlacedBoard {
-        board: BoardSpec { width: w, height: h, thickness, corner_r },
+        board: BoardSpec {
+            width: w,
+            height: h,
+            thickness,
+            corner_r,
+            layers: if layers > 0 { 4 } else { 2 },
+        },
         pour,
         nets,
         footprints,
@@ -679,6 +756,7 @@ pub fn parse_board(src: &str) -> Result<PlacedBoard, String> {
         holes,
         copper_top,
         copper_bottom,
+        copper_inner,
     })
 }
 

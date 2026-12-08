@@ -67,7 +67,7 @@ struct Trk {
     x2: f64,
     y2: f64,
     w: f64,
-    back: bool,
+    layer: u8,
 }
 
 struct ViaN {
@@ -155,7 +155,7 @@ pub fn check(b: &PlacedBoard) -> Report {
             x2: t.x2,
             y2: t.y2,
             w: t.width,
-            back: t.back,
+            layer: t.layer,
         })
         .collect();
     let vias: Vec<ViaN> = b
@@ -199,7 +199,14 @@ pub fn check(b: &PlacedBoard) -> Report {
             if p.net != t.net {
                 continue;
             }
-            let side = if t.back { p.back } else { p.front };
+            // A surface pad only meets copper on its own side. An inner-layer
+            // track reaches a pad solely through a via, so it is a different
+            // node here and must not be merged directly.
+            let side = match t.layer {
+                0 => p.front,
+                3 => p.back,
+                _ => false,
+            };
             if !side {
                 continue;
             }
@@ -217,7 +224,7 @@ pub fn check(b: &PlacedBoard) -> Report {
     for i in 0..nt {
         for j in (i + 1)..nt {
             let (a, c) = (&tracks[i], &tracks[j]);
-            if a.net != c.net || a.back != c.back {
+            if a.net != c.net || a.layer != c.layer {
                 continue;
             }
             let reach = (a.w + c.w) / 2.0 + eps;
@@ -303,7 +310,11 @@ pub fn check(b: &PlacedBoard) -> Report {
     for (ti, t) in tracks.iter().enumerate() {
         for (k, (ex, ey)) in [(t.x1, t.y1), (t.x2, t.y2)].iter().enumerate() {
             for p in &pads {
-                let side = if t.back { p.back } else { p.front };
+                let side = match t.layer {
+                    0 => p.front,
+                    3 => p.back,
+                    _ => false,
+                };
                 if p.net == t.net && side
                     && (*ex - p.x).abs() <= p.w / 2.0 + t.w / 2.0 + eps
                     && (*ey - p.y).abs() <= p.h / 2.0 + t.w / 2.0 + eps
@@ -317,7 +328,7 @@ pub fn check(b: &PlacedBoard) -> Report {
                 }
             }
             for (tj, u) in tracks.iter().enumerate() {
-                if tj == ti || u.net != t.net || u.back != t.back {
+                if tj == ti || u.net != t.net || u.layer != t.layer {
                     continue;
                 }
                 if point_seg_dist(*ex, *ey, u.x1, u.y1, u.x2, u.y2) <= (t.w + u.w) / 2.0 + eps {

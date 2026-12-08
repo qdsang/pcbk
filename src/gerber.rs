@@ -42,6 +42,8 @@ fn gy(v: f64) -> i64 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Layer {
     FCu,
+    In1Cu,
+    In2Cu,
     BCu,
     FMask,
     BMask,
@@ -54,6 +56,8 @@ impl Layer {
     pub fn file_suffix(&self) -> &'static str {
         match self {
             Layer::FCu => "F_Cu.gtl",
+            Layer::In1Cu => "In1_Cu.g2",
+            Layer::In2Cu => "In2_Cu.g3",
             Layer::BCu => "B_Cu.gbl",
             Layer::FMask => "F_Mask.gts",
             Layer::BMask => "B_Mask.gbs",
@@ -62,10 +66,18 @@ impl Layer {
             Layer::Edge => "Edge_Cuts.gm1",
         }
     }
-    fn file_function(&self) -> &'static str {
+    fn file_function(&self, layers: u8) -> &'static str {
         match self {
             Layer::FCu => "Copper,L1,Top",
-            Layer::BCu => "Copper,L2,Bot",
+            Layer::In1Cu => "Copper,L2,Inr",
+            Layer::In2Cu => "Copper,L3,Inr",
+            Layer::BCu => {
+                if layers >= 4 {
+                    "Copper,L4,Bot"
+                } else {
+                    "Copper,L2,Bot"
+                }
+            }
             Layer::FMask => "Soldermask,Top",
             Layer::BMask => "Soldermask,Bot",
             Layer::FPaste => "Paste,Top",
@@ -74,7 +86,17 @@ impl Layer {
         }
     }
     fn is_copper(&self) -> bool {
-        matches!(self, Layer::FCu | Layer::BCu)
+        matches!(self, Layer::FCu | Layer::In1Cu | Layer::In2Cu | Layer::BCu)
+    }
+    /// Copper stack position, matching `Track.layer`.
+    fn cu_index(&self) -> Option<u8> {
+        match self {
+            Layer::FCu => Some(0),
+            Layer::In1Cu => Some(1),
+            Layer::In2Cu => Some(2),
+            Layer::BCu => Some(3),
+            _ => None,
+        }
     }
 }
 
@@ -157,11 +179,14 @@ fn aperture_def(dcode: usize, a: &Aperture) -> String {
     }
 }
 
-fn header(layer: Layer, has_macro: bool) -> String {
+fn header(layer: Layer, layers: u8, has_macro: bool) -> String {
     let mut s = String::new();
     s.push_str("%TF.GenerationSoftware,pcbk,pcbk,0.1*%\n");
     s.push_str(&format!("%TF.CreationDate,{}*%\n", GEN_DATE));
-    s.push_str(&format!("%TF.FileFunction,{}*%\n", layer.file_function()));
+    s.push_str(&format!(
+        "%TF.FileFunction,{}*%\n",
+        layer.file_function(layers)
+    ));
     s.push_str("%TF.FilePolarity,Positive*%\n");
     s.push_str("%FSLAX46Y46*%\n");
     s.push_str("%MOMM*%\n");
@@ -178,6 +203,9 @@ fn pour_on(pcb: &PlacedBoard, layer: Layer) -> bool {
     match (&pcb.pour, layer) {
         (Some(p), Layer::FCu) => p.top,
         (Some(p), Layer::BCu) => p.bottom,
+        // A four-layer board's inner 1 is the ground plane. Inner 2 stays
+        // signal so the router has somewhere to cross the board.
+        (Some(_), Layer::In1Cu) => pcb.board.layers >= 4,
         _ => false,
     }
 }
@@ -189,7 +217,7 @@ fn pads_for(b: &PlacedBoard, layer: Layer) -> Vec<&AbsPad> {
         for p in &fp.pads {
             let include = match layer {
                 Layer::FCu => true,
-                Layer::BCu => p.drill.is_some(),
+                Layer::In1Cu | Layer::In2Cu | Layer::BCu => p.drill.is_some(),
                 Layer::FMask => true,
                 Layer::BMask => p.drill.is_some(),
                 Layer::FPaste => p.drill.is_none(),
@@ -235,8 +263,8 @@ pub fn render_with(pcb: &PlacedBoard, layer: Layer, opts: &Opts) -> String {
             }
         }
         if layer.is_copper() {
-            let back = layer == Layer::BCu;
-            for t in pcb.tracks.iter().filter(|t| t.back == back) {
+            let cu = layer.cu_index();
+            for t in pcb.tracks.iter().filter(|t| Some(t.layer) == cu) {
                 let a = Aperture::Circle(t.width);
                 let k = a.key();
                 if !apertures.contains_key(&k) {
@@ -276,6 +304,27 @@ pub fn render_with(pcb: &PlacedBoard, layer: Layer, opts: &Opts) -> String {
                         }
                     }
                 }
+                // Foreign copper on the same layer has to be erased from the
+                // flood image too. The zone fill carves it out; skipping it
+                // here put every signal track on top of the plane, which is a
+                // short across the whole net.
+                let cu = layer.cu_index();
+                for t in pcb.tracks.iter().filter(|t| Some(t.layer) == cu && t.net != pour.net_index) {
+                    let a = Aperture::Circle(t.width + 2.0 * pour.clearance);
+                    let k = a.key();
+                    if !apertures.contains_key(&k) {
+                        apertures.insert(k, (next_code, a));
+                        next_code += 1;
+                    }
+                }
+                for v in pcb.vias.iter().filter(|v| v.net != pour.net_index) {
+                    let a = Aperture::Circle(v.size + 2.0 * pour.clearance);
+                    let k = a.key();
+                    if !apertures.contains_key(&k) {
+                        apertures.insert(k, (next_code, a));
+                        next_code += 1;
+                    }
+                }
             }
         }
     }
@@ -283,7 +332,7 @@ pub fn render_with(pcb: &PlacedBoard, layer: Layer, opts: &Opts) -> String {
         .values()
         .any(|(_, a)| matches!(a, Aperture::RoundRect { .. }));
 
-    let mut s = header(layer, has_macro);
+    let mut s = header(layer, pcb.board.layers, has_macro);
     for (_, (code, a)) in &apertures {
         s.push_str(&aperture_def(*code, a));
     }
@@ -319,6 +368,27 @@ pub fn render_with(pcb: &PlacedBoard, layer: Layer, opts: &Opts) -> String {
                     let a = pad_aperture(p, g);
                     if let Some((code, _)) = apertures.get(&a.key()) {
                         s.push_str(&format!("D{}*\nX{}Y{}D03*\n", code, gx(p.x), gy(p.y)));
+                    }
+                }
+
+                // Same-layer foreign copper: tracks and vias are painted out
+                // at track width plus the rule clearance on both sides.
+                if let Some(cu) = layer.cu_index() {
+                    s.push_str("%LPC*%\n");
+                    for t in pcb.tracks.iter().filter(|t| Some(t.layer) == Some(cu) && t.net != pour.net_index) {
+                        let a = Aperture::Circle(t.width + 2.0 * pour.clearance);
+                        if let Some((code, _)) = apertures.get(&a.key()) {
+                            s.push_str(&format!(
+                                "D{}*\nX{}Y{}D02*\nX{}Y{}D01*\n",
+                                code, gx(t.x1), gy(t.y1), gx(t.x2), gy(t.y2)
+                            ));
+                        }
+                    }
+                    for v in pcb.vias.iter().filter(|v| v.net != pour.net_index) {
+                        let a = Aperture::Circle(v.size + 2.0 * pour.clearance);
+                        if let Some((code, _)) = apertures.get(&a.key()) {
+                            s.push_str(&format!("D{}*\nX{}Y{}D03*\n", code, gx(v.x), gy(v.y)));
+                        }
                     }
                 }
 
@@ -358,9 +428,9 @@ pub fn render_with(pcb: &PlacedBoard, layer: Layer, opts: &Opts) -> String {
     // otherwise erase them) and before the pad flashes, so a track that stops
     // at a pad is covered by it instead of stopping visibly short.
     if layer.is_copper() {
-        let back = layer == Layer::BCu;
+        let cu = layer.cu_index();
         let mut last = 0usize;
-        for t in pcb.tracks.iter().filter(|t| t.back == back) {
+        for t in pcb.tracks.iter().filter(|t| Some(t.layer) == cu) {
             let a = Aperture::Circle(t.width);
             if let Some((code, _)) = apertures.get(&a.key()) {
                 if *code != last {

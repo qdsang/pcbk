@@ -8,14 +8,13 @@ use crate::board::PlacedBoard;
 use crate::footprint::PadShape;
 use crate::sexpr::fmt_num;
 
-pub fn to_svg(b: &PlacedBoard, scale: f64) -> String {
-    to_svg_layer(b, scale, None)
-}
-
-/// `layer`: `None` draws both sides, `Some(true)` only the back, `Some(false)`
-/// only the front. Pads and the pour stay in every view — they are the context
-/// that makes a track on one side readable.
-pub fn to_svg_layer(b: &PlacedBoard, scale: f64, layer: Option<bool>) -> String {
+/// `layer`: `None` draws every copper layer, `Some(0)` the front, `Some(3)` the
+/// back, `Some(1)`/`Some(2)` the inner pair. Pads stay in every view — they are
+/// the context that makes a track readable.
+pub fn to_svg_layer(b: &PlacedBoard, scale: f64, layer: Option<u8>) -> String {
+    // `layer`: None draws every copper layer, Some(n) only that one — 0 = F.Cu,
+    // 1/2 = the inner pair, 3 = B.Cu. Pads stay in every view as context.
+    let show = |l: u8| layer.map_or(true, |o| o == l);
     let margin = 4.0;
     let w = b.board.width * scale + margin * 2.0 * scale;
     let h = b.board.height * scale + margin * 2.0 * scale;
@@ -32,10 +31,12 @@ pub fn to_svg_layer(b: &PlacedBoard, scale: f64, layer: Option<bool>) -> String 
         m, m, fmt_num(scale)
     ));
 
-    // board substrate
+    // board substrate: darker on an inner-layer view so the plane reads as
+    // copper rather than as the substrate it sits on
+    let base = if matches!(layer, Some(1) | Some(2)) { "#0a1f18" } else { "#0b3b2b" };
     s.push_str(&format!(
-        "<rect x=\"0\" y=\"0\" width=\"{}\" height=\"{}\" rx=\"{}\" fill=\"#0b3b2b\" stroke=\"#2ea043\" stroke-width=\"0.1\"/>\n",
-        fmt_num(b.board.width), fmt_num(b.board.height), fmt_num(b.board.corner_r)
+        "<rect x=\"0\" y=\"0\" width=\"{}\" height=\"{}\" rx=\"{}\" fill=\"{}\" stroke=\"#2ea043\" stroke-width=\"0.1\"/>\n",
+        fmt_num(b.board.width), fmt_num(b.board.height), fmt_num(b.board.corner_r), base
     ));
 
     // pour fill, slightly lighter than the substrate so the plane reads as
@@ -45,7 +46,7 @@ pub fn to_svg_layer(b: &PlacedBoard, scale: f64, layer: Option<bool>) -> String 
     // no fill yet, so compute the same rings the writer would have.
     let (top, bottom) = if b.copper_top.is_empty() && b.copper_bottom.is_empty() {
         match &b.pour {
-            Some(p) => (crate::fill::fill(b, p, false), crate::fill::fill(b, p, true)),
+            Some(p) => (crate::fill::fill(b, p, 0), crate::fill::fill(b, p, 3)),
             None => (Vec::new(), Vec::new()),
         }
     } else {
@@ -71,12 +72,39 @@ pub fn to_svg_layer(b: &PlacedBoard, scale: f64, layer: Option<bool>) -> String 
     }
     s.push_str(&plane);
 
+    // Inner-layer view: the plane only exists on the inner copper, so it is
+    // computed on demand instead of coming from the cached front/back fill.
+    if let Some(cu) = layer {
+        if cu == 1 || cu == 2 {
+            let rings = if !b.copper_inner.is_empty() {
+                b.copper_inner.clone()
+            } else {
+                b.pour.as_ref().map(|p| crate::fill::fill(b, p, cu)).unwrap_or_default()
+            };
+            {
+                for ring in rings {
+                    if ring.len() < 3 {
+                        continue;
+                    }
+                    plane.push_str("<path d=\"");
+                    for (i, (x, y)) in ring.iter().enumerate() {
+                        plane.push_str(&format!(
+                            "{}{},{} ",
+                            if i == 0 { "M" } else { "L" },
+                            fmt_num(*x),
+                            fmt_num(*y)
+                        ));
+                    }
+                    plane.push_str("Z\" fill=\"#17624a\"/>\n");
+                }
+                s.push_str(&plane);
+            }
+        }
+    }
+
     // copper tracks: back layer first, so front copper reads on top
     for t in &b.tracks {
-        if !t.back {
-            continue;
-        }
-        if layer == Some(false) {
+        if t.layer != 3 || !show(3) {
             continue;
         }
         s.push_str(&format!(
@@ -85,10 +113,7 @@ pub fn to_svg_layer(b: &PlacedBoard, scale: f64, layer: Option<bool>) -> String 
         ));
     }
     for t in &b.tracks {
-        if t.back {
-            continue;
-        }
-        if layer == Some(true) {
+        if t.layer != 0 || !show(0) {
             continue;
         }
         s.push_str(&format!(
@@ -97,9 +122,29 @@ pub fn to_svg_layer(b: &PlacedBoard, scale: f64, layer: Option<bool>) -> String 
         ));
     }
 
+    // inner copper: same stroke language, different colours so a screenshot of
+    // each layer is unambiguous
+    for (cu, colour) in [(1u8, "#2ea043"), (2u8, "#8957e5")] {
+        for t in &b.tracks {
+            if t.layer != cu || !show(cu) {
+                continue;
+            }
+            s.push_str(&format!(
+                "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{}\" stroke-width=\"{}\" stroke-linecap=\"round\" opacity=\"0.85\"/>\n",
+                fmt_num(t.x1), fmt_num(t.y1), fmt_num(t.x2), fmt_num(t.y2), colour, fmt_num(t.width)
+            ));
+        }
+    }
+
     // pads
     for fp in &b.footprints {
         for p in &fp.pads {
+            // On an inner-layer view only plated barrels exist; surface pads
+            // would sit on copper they do not actually touch.
+            let inner_view = matches!(layer, Some(1) | Some(2));
+            if inner_view && p.drill.is_none() {
+                continue;
+            }
             let color = if p.drill.is_some() { "#e3b341" } else { "#d29922" };
             match p.shape {
                 PadShape::Circle => s.push_str(&format!(

@@ -93,14 +93,35 @@ pub fn export(b: &PlacedBoard, name: &str) -> String {
     // board look drawn rather than dragged: the router still optimises length,
     // but it prefers horizontal runs on the front and vertical on the back, so
     // the wires gather into bundles instead of a fan of 45-degree diagonals.
+    let four = b.board.layers >= 4;
     o.push_str("    (layer F.Cu\n      (type signal)\n      (property\n        (index 0)\n      )\n      (direction horizontal)\n    )\n");
+    if four {
+        // Four-layer: the inner pair routes signal too, in the directions
+        // crossed against the outer layers so a via is usually worth it.
+        // Inner layer 1 is a ground plane, not a routing layer: a four-layer
+        // board without one is four signal layers and a worse reference than
+        // the two-layer version it replaces. FastRoute keeps the plane intact
+        // as long as the layer is declared as one.
+        let gnd = b.nets.iter().find(|n| n == &"GND").cloned();
+        match gnd {
+            Some(n) => o.push_str(&format!(
+                "    (layer In1.Cu\n      (type plane)\n      (property\n        (index 1)\n        (net {})\n      )\n      (direction vertical)\n    )\n",
+                n
+            )),
+            None => o.push_str("    (layer In1.Cu\n      (type signal)\n      (property\n        (index 1)\n      )\n      (direction vertical)\n    )\n"),
+        }
+        o.push_str("    (layer In2.Cu\n      (type signal)\n      (property\n        (index 2)\n      )\n      (direction horizontal)\n    )\n");
+    }
     // The back layer is a plane, not a routing layer. Declared as `signal` the
     // router happily runs tracks across it, those tracks cut the ground pour
     // into islands, and every island then needs its own via — which is how a
     // board ends up with 150 stitching holes and still reports shorted ground.
     // `power` tells the router it may drop a via here but must not lay copper
     // along it, so the plane stays whole and one via per top island is enough.
-    o.push_str("    (layer B.Cu\n      (type signal)\n      (property\n        (index 1)\n      )\n      (direction vertical)\n    )\n");
+    o.push_str(&format!(
+        "    (layer B.Cu\n      (type signal)\n      (property\n        (index {})\n      )\n      (direction vertical)\n    )\n",
+        if four { 3 } else { 1 }
+    ));
     // The router has no idea a bare board edge needs 0.3 mm of copper-free
     // margin, and happily runs tracks along it. Hand it a boundary inset by
     // that margin and the tracks come back legal without any post-processing.
@@ -111,7 +132,10 @@ pub fn export(b: &PlacedBoard, name: &str) -> String {
         o.push_str(&format!("  {} {}", x_of(x), y_of(y)));
     }
     o.push_str(")\n    )\n");
-    o.push_str("    (via \"Via[0-1]_600:300_um\")\n");
+    o.push_str(&format!(
+        "    (via \"{}\")\n",
+        if four { "Via[0-3]_600:300_um" } else { "Via[0-1]_600:300_um" }
+    ));
     o.push_str(&format!(
         "    (rule\n      (width {})\n      (clearance {})\n    )\n",
         u(150.0),
@@ -273,7 +297,11 @@ pub fn export(b: &PlacedBoard, name: &str) -> String {
             o.push_str(&format!("    (padstack {}\n{}      (attach off)\n    )\n", nm, shapes));
         }
     }
-    o.push_str("    (padstack \"Via[0-1]_600:300_um\"\n      (shape (circle F.Cu 600))\n      (shape (circle B.Cu 600))\n      (attach off)\n    )\n");
+    if four {
+        o.push_str("    (padstack \"Via[0-3]_600:300_um\"\n      (shape (circle F.Cu 600))\n      (shape (circle In1.Cu 600))\n      (shape (circle In2.Cu 600))\n      (shape (circle B.Cu 600))\n      (attach off)\n    )\n");
+    } else {
+        o.push_str("    (padstack \"Via[0-1]_600:300_um\"\n      (shape (circle F.Cu 600))\n      (shape (circle B.Cu 600))\n      (attach off)\n    )\n");
+    }
     o.push_str("  )\n");
 
     // network

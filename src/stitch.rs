@@ -180,7 +180,7 @@ pub fn close_heads(b: &mut PlacedBoard, clearance: f64) -> (usize, Vec<String>) 
             x2: to.0,
             y2: to.1,
             width: 0.3,
-            back: false,
+            layer: 0,
             net: p.net,
         });
     }
@@ -210,7 +210,7 @@ pub fn close_heads(b: &mut PlacedBoard, clearance: f64) -> (usize, Vec<String>) 
                     x2,
                     y2,
                     width: 0.3,
-                    back: false,
+                    layer: 0,
                     net: n,
                 });
             }
@@ -261,8 +261,8 @@ pub fn gnd_vias(b: &mut PlacedBoard) -> usize {
         Some(p) => p,
         None => return 0,
     };
-    let front = crate::fill::fill(b, &pour, false);
-    let back = crate::fill::fill(b, &pour, true);
+    let front = crate::fill::fill(b, &pour, 0);
+    let back = crate::fill::fill(b, &pour, 3);
     if front.is_empty() || back.is_empty() {
         return 0;
     }

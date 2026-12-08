@@ -242,7 +242,7 @@ fn cmd_import_ses(args: &[String]) -> ExitCode {
         return ExitCode::from(1);
     }
     let fill = if placed.pour.is_some() {
-        crate::fill::fill(&placed, placed.pour.as_ref().unwrap(), false).len()
+        crate::fill::fill(&placed, placed.pour.as_ref().unwrap(), 0).len()
     } else {
         0
     };
@@ -748,7 +748,9 @@ fn cmd_stackup(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let layers = arg_value(args, "--layers").and_then(|s| s.parse::<usize>().ok()).unwrap_or(2);
+    let layers = arg_value(args, "--layers")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(b.board.layers as usize);
     let copper = b.board.thickness.min(1.6) * 0.0 + 0.035;
     let stack = if layers >= 4 {
         stackup::Stack::four_layer(b.board.thickness, copper)
@@ -923,8 +925,10 @@ fn cmd_svg(args: &[String]) -> ExitCode {
     };
     let scale = arg_value(args, "--scale").and_then(|s| s.parse::<f64>().ok()).unwrap_or(10.0);
     let layer = match arg_value(args, "--layer").as_deref() {
-        Some("B") | Some("b") | Some("back") => Some(true),
-        Some("F") | Some("f") | Some("front") => Some(false),
+        Some("B") | Some("b") | Some("back") => Some(3),
+        Some("F") | Some("f") | Some("front") => Some(0),
+        Some("In1") | Some("in1") => Some(1),
+        Some("In2") | Some("in2") => Some(2),
         _ => None,
     };
     if let Err(e) = write_out(&out, viz::to_svg_layer(&b, scale, layer)) {
@@ -1044,7 +1048,7 @@ fn cmd_gerber(args: &[String]) -> ExitCode {
     if let Some(v) = arg_value(args, "--mask-expand").and_then(|s| s.parse::<f64>().ok()) {
         opts.mask_expand = v;
     }
-    let layers = [
+    let mut layers = vec![
         gerber::Layer::FCu,
         gerber::Layer::BCu,
         gerber::Layer::FMask,
@@ -1053,6 +1057,13 @@ fn cmd_gerber(args: &[String]) -> ExitCode {
         gerber::Layer::Silk,
         gerber::Layer::Edge,
     ];
+    if b.board.layers >= 4 {
+        // Four-layer boards also need the two inner copper films, inserted
+        // between top and bottom so the set reads in stack order.
+        layers.insert(1, gerber::Layer::In1Cu);
+        layers.insert(2, gerber::Layer::In2Cu);
+    }
+    let n_layers = layers.len();
     let mut total = 0usize;
     for l in layers {
         let text = gerber::layer_file_with(&b, l, &opts);
@@ -1071,8 +1082,8 @@ fn cmd_gerber(args: &[String]) -> ExitCode {
     }
     total += drl.len();
     println!(
-        "exported 7 gerber layers + drill to {}  ({} bytes)",
-        dir, total
+        "exported {} gerber layers + drill to {}  ({} bytes)",
+        n_layers, dir, total
     );
     ExitCode::SUCCESS
 }

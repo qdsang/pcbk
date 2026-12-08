@@ -25,11 +25,13 @@ pub struct BoardSpec {
     pub height: f64,
     pub thickness: f64,
     pub corner_r: f64,
+    /// Copper layers: 2 or 4. Four layers route on the inner pair as well.
+    pub layers: u8,
 }
 
 impl Default for BoardSpec {
     fn default() -> Self {
-        BoardSpec { width: 80.0, height: 60.0, thickness: 1.6, corner_r: 0.0 }
+        BoardSpec { width: 80.0, height: 60.0, thickness: 1.6, corner_r: 0.0, layers: 2 }
     }
 }
 
@@ -218,6 +220,14 @@ pub fn parse_netlist(src: &str) -> Result<Netlist, String> {
                         half_min, board.corner_r
                     )));
                 }
+            }
+            "stackup" => {
+                let n: u8 = toks.get(1).ok_or_else(|| err("stackup needs `2` or `4`"))?
+                    .parse().map_err(|_| err("bad stackup: expected 2 or 4"))?;
+                if n != 2 && n != 4 {
+                    return Err(err(&format!("stackup must be 2 or 4, got {n}")));
+                }
+                board.layers = n;
             }
             "pour" => {
                 if toks.len() < 2 {

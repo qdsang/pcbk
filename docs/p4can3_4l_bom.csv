@@ -1,0 +1,23 @@
+Quantity,Value,Footprint,Side,Designators
+1,10uF,pcbk:Chip_0805,top,C1
+4,22pF,pcbk:Chip_0402,top,C10 C11 C8 C9
+7,100n,pcbk:Chip_0402,top,C12 C13 C14 C4 C5 C6 C7
+1,1uF,pcbk:Chip_0402,top,C2
+1,22uF,pcbk:Chip_0805,top,C3
+1,PWR-LED,pcbk:Chip_0805,top,D1
+1,Type-C-16P,pcbk:typec,top,J1
+1,CAN1,pcbk:term2,top,J2
+1,CAN2,pcbk:term2,top,J3
+1,CAN3,pcbk:term2,top,J4
+2,5.1k,pcbk:Chip_0402,top,R1 R2
+2,22R,pcbk:Chip_0402,top,R3 R4
+3,120R,pcbk:Chip_0402,top,R5 R6 R7
+1,10k,pcbk:Chip_0402,top,R8
+1,1k,pcbk:Chip_0402,top,R9
+1,EN,pcbk:tact,top,SW1
+1,BOOT,pcbk:tact,top,SW2
+1,ESP32-P4NRW32X,pcbk:p4,top,U1
+1,ESP32-C6FH4,pcbk:c6,top,U2
+1,AMS1117-3.3,pcbk:sot223,top,U3
+3,SN65HVD230,pcbk:soic8,top,U4 U5 U6
+2,40MHz,pcbk:xtal,top,Y1 Y2

@@ -29,17 +29,18 @@ impl Stack {
         }
     }
 
-    /// The four-layer stack most boards ship with: signals on the outside, a
-    /// ground plane 0.2 mm under the top layer, power in the middle.
+    /// The four-layer stack this tool builds: signals on the outside and on
+    /// both inner layers, with 0.2 mm prepreg under each outer layer so a
+    /// 0.15 mm trace is close to 50 Ω instead of the 150 Ω a 1.6 mm core gives.
     pub fn four_layer(total: f64, copper: f64) -> Stack {
         let core = total - 4.0 * copper - 2.0 * 0.2;
         Stack {
             layers: vec![
                 ("F.Cu".into(), "copper".into(), copper),
                 ("prepreg".into(), "FR4".into(), 0.2),
-                ("In1.Cu (GND)".into(), "copper".into(), copper),
+                ("In1.Cu".into(), "copper".into(), copper),
                 ("core".into(), "FR4".into(), core),
-                ("In2.Cu (PWR)".into(), "copper".into(), copper),
+                ("In2.Cu".into(), "copper".into(), copper),
                 ("prepreg".into(), "FR4".into(), 0.2),
                 ("B.Cu".into(), "copper".into(), copper),
             ],
@@ -111,6 +112,29 @@ pub fn report(widths: &[f64], stack: &Stack, copper: f64) -> String {
     for w in widths {
         let z0 = microstrip_z0(*w, h, copper, stack.er);
         o.push_str(&format!("{:<10.3}{:>12.1}{:>14}\n", w, z0, format!("{:+.0}", z0 - 50.0)));
+    }
+
+    // Inner layers sit between two planes, so they are stripline, not
+    // microstrip: the plane-to-plane spacing is the core between In1 and In2.
+    let cu_layers = stack.layers.iter().filter(|l| l.1 == "copper").count();
+    let mut h_inner = 0.0;
+    for (name, _, t) in &stack.layers {
+        if name == "core" {
+            h_inner = *t;
+        }
+    }
+    if cu_layers >= 4 && h_inner > 0.0 {
+        o.push_str(&format!(
+            "\ninner layers are stripline, {:.3} mm between the two planes\n",
+            h_inner
+        ));
+        o.push_str(&format!("{:<10}{:>12}{:>14}\n", "width", "Z0", "vs 50Ω"));
+        for w in widths {
+            let z0 = stripline_z0(*w, h_inner, copper, stack.er);
+            o.push_str(&format!("{:<10.3}{:>12.1}{:>14}\n", w, z0, format!("{:+.0}", z0 - 50.0)));
+        }
+        let w50i = width_for(|w| stripline_z0(w, h_inner, copper, stack.er), 50.0, 0.02, 20.0);
+        o.push_str(&format!("\n50 Ω inner trace: {:.3} mm wide\n", w50i));
     }
 
     let w50 = width_for(|w| microstrip_z0(w, h, copper, stack.er), 50.0, 0.02, 20.0);

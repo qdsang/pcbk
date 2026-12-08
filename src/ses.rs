@@ -14,7 +14,7 @@ pub struct Route {
     pub net: String,
     pub pts: Vec<(f64, f64)>,
     pub width: f64,
-    pub back: bool,
+    pub layer: u8,
 }
 
 pub struct SesVia {
@@ -72,7 +72,7 @@ pub fn parse(src: &str) -> Result<(Vec<Route>, Vec<SesVia>), String> {
                     net: name.clone(),
                     pts,
                     width,
-                    back: layer == "B.Cu",
+                    layer: crate::board::layer_index(layer).unwrap_or(0),
                 });
             }
         }
@@ -113,7 +113,7 @@ pub fn apply(b: &mut PlacedBoard, routes: &[Route], vias: &[SesVia]) {
                 x2: w[1].0,
                 y2: w[1].1,
                 width: r.width,
-                back: r.back,
+                layer: r.layer,
                 net,
             });
         }
@@ -140,23 +140,25 @@ pub fn apply(b: &mut PlacedBoard, routes: &[Route], vias: &[SesVia]) {
 /// with a via would hide it.
 pub fn stitch_vias(b: &mut PlacedBoard) -> usize {
     let mut added = 0;
-    let ends: Vec<(usize, f64, f64, bool)> = b
+    let ends: Vec<(usize, f64, f64, u8)> = b
         .tracks
         .iter()
         .flat_map(|t| {
             [(t.x1, t.y1), (t.x2, t.y2)]
                 .into_iter()
-                .map(move |(x, y)| (t.net, x, y, t.back))
+                .map(move |(x, y)| (t.net, x, y, t.layer))
         })
         .collect();
 
     let mut fresh: Vec<(usize, f64, f64)> = Vec::new();
-    for &(net, x, y, back) in &ends {
-        if back {
+    for &(net, x, y, layer) in &ends {
+        // Only opposite sides are stitched: on a four-layer board an inner
+        // segment already reaches the other side through its own via.
+        if layer != 0 {
             continue;
         }
-        let partner = ends.iter().find(|&&(n2, x2, y2, b2)| {
-            b2 && n2 == net && (x2 - x).abs() < 0.15 && (y2 - y).abs() < 0.15
+        let partner = ends.iter().find(|&&(n2, x2, y2, l2)| {
+            l2 == 3 && n2 == net && (x2 - x).abs() < 0.15 && (y2 - y).abs() < 0.15
         });
         if partner.is_none() {
             continue;

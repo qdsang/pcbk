@@ -68,11 +68,11 @@ pcbk 只做这三件事，把渲染、拖拽、布线器全部砍掉。**它不�
 | `routability <pcb>` | 每个焊盘能不能出线，被谁堵住 |
 | `3d <pcb> -o <svg>` | 等轴测 3D 预览 |
 | `panel <pcb> -o <out>` | 拼板：`--cols 2 --rows 2 --gap 3 --rail 5` |
-| `stackup <pcb>` | 叠层与线宽阻抗，`--layers 2\|4` |
+| `stackup <pcb>` | 叠层与线宽阻抗，层数读板文件，可 `--layers 2\|4` 覆盖 |
 | `inspect <pcb> --json` | 读板结构：尺寸、器件、焊盘数、网络 |
 | `parse <pcb>` | 只做 S-expression 语法检查 |
-| `svg <pcb> -o <svg>` | 目检渲染 |
-| `gerber <pcb> -o <dir>` | 七层 Gerber + Excellon 钻孔 |
+| `svg <pcb> -o <svg>` | 目检渲染，`--layer F\|B\|In1\|In2` |
+| `gerber <pcb> -o <dir>` | 七层（四层板九层）Gerber + Excellon 钻孔 |
 | `bom` / `pos <pcb> -o <csv>` | 装配文件 |
 | `sch <nl> -o <sch>` | 原理图，`--pages auto` 自动分页 |
 | `symlib <nl> -o <dir>` | 导出 `.kicad_sym` 符号库 |
@@ -162,7 +162,7 @@ hole 4 4 3.2                         # NPTH，0.5–12mm
 ./target/release/pcbk gerber out.kicad_pcb -o gerbers/
 ```
 
-七层 Gerber + 一个 Excellon 钻孔：`F_Cu` `B_Cu` `F_Mask` `B_Mask` `F_Paste` `F_Silkscreen` `Edge_Cuts` `*.drl`。
+七层 Gerber + 一个 Excellon 钻孔：`F_Cu` `B_Cu` `F_Mask` `B_Mask` `F_Paste` `F_Silkscreen` `Edge_Cuts` `*.drl`。四层板再加 `In1_Cu.g2` `In2_Cu.g3`。
 
 ![Gerber 叠加预览](docs/gerber_preview.png)
 
@@ -567,6 +567,7 @@ bash scripts/boardc_build.sh examples/esp32dev.nl build/esp32
 | 官方 DevKitC 复刻 | `examples/esp32-devkitc.nl` | 26 器件 / 161 pad / 43 net，54.4×27.9 | 按 Espressif 官方 BOM 与尺寸：WROOM-32E、CP2102N、AMS1117、Micro-USB、2×19 排针 |
 | ESP32 三路 CAN | `examples/esp32can3.nl` | 50 器件 / 273 pad / 51 net，80×60 | WROOM-32E + CP2102N/Micro-USB + 3×MCP2515 + 3×SN65HVD230 + 3×120 Ω + 3×2P 端子，双层两面铺铜 |
 | ESP32-P4 三路 CAN | `examples/esp32p4can3.nl` | 38 器件 / 258 pad / 38 net，60×40 | P4 三路内置 TWAI + 3×SN65HVD230，Type-C 直连 USB HS PHY，C6 走 SDIO 供 WiFi/BLE |
+| 同上 · 四层版 | 同上，网表加 `stackup 4` | 同上 | In1 做 GND 平面、In2 做信号，布线器 0 根残留，9 层 Gerber |
 
 ![流水灯](docs/chaser_board.png)
 
@@ -664,7 +665,64 @@ pcbk import-ses build/p4can3.kicad_pcb build/p4can3.ses -o build/p4can3_routed.k
 2. **QFN 焊盘分布写错**。0.4 间距、26 个焊盘要占 10 mm，起始点该是 −5.0；写成 −2.6 后整排焊盘挤到 +7.4，越过本体、压到旁边的阻容。
 3. **导出的 DSN 里 `outline` 被布线器当成 keepout**，不是注释。闭合框把元件内部整块封死，焊盘全在框里的器件（Type-C 就是）一个都扇不出来。现在 `dsn` 不再输出元件 outline，只给焊盘几何；旧的三块样板重跑仍然 0 未连。
 
-局限：QFN104 的 0.4 mm 间距在两层板上是靠"外圈扇出 + 底层绕"硬撑出来的，投板建议改 4 层；网表里的管脚序号是排版占位，投板前要按 P4 datasheet 表 2-1 重新映射。
+局限：QFN104 的 0.4 mm 间距在两层板上是靠"外圈扇出 + 底层绕"硬撑出来的——四层版见下一节，换成"内层走线 + In1 整层地"就没有这个压力；网表里的管脚序号是排版占位，投板前要按 P4 datasheet 表 2-1 重新映射。
+
+### 四层板：`stackup 4`
+
+同一块 P4 板，网表里加一行 `stackup 4`，整条链路就换成四层：
+
+```bash
+pcbk build examples/esp32p4can3.nl -o build/p4can3_4l.kicad_pcb   # 网表里已有 stackup 4
+pcbk dsn   build/p4can3_4l.kicad_pcb -o build/p4can3_4l.dsn
+fastroute  -de build/p4can3_4l.dsn -do build/p4can3_4l.ses -mp 128 --max-time 180
+pcbk import-ses build/p4can3_4l.kicad_pcb build/p4can3_4l.ses -o build/p4can3_4l_routed.kicad_pcb
+pcbk drc   build/p4can3_4l_routed.kicad_pcb
+pcbk check build/p4can3_4l_routed.kicad_pcb
+pcbk gerber build/p4can3_4l_routed.kicad_pcb -o build/p4can3_4l_gerber
+```
+
+层不再是一个布尔量。`Track.layer` 是 `0 = F.Cu / 1 = In1.Cu / 2 = In2.Cu / 3 = B.Cu`，两层板里只会出现 0 和 3，行为和旧版逐位相同——三块两层样板重跑后仍是 51 / 43 / 38 网 0 未连。
+
+**内层的分工是明确的，不是"四层都拿来走线"**。`dsn` 把 In1 声明成 plane 并挂到 GND 上，In2 声明成信号层：
+
+```
+(layer In1.Cu (type plane) (property (index 1) (net GND)) ...)
+(layer In2.Cu (type signal) (property (index 2)) ...)
+```
+
+布线器认这个声明。实测这一版的三层信号分布是 F.Cu 209 段、In2.Cu 30 段、B.Cu 5 段，In1 一段都没有——平面被保住了，密集的水平走线全落到内层 2。
+
+结果：**0 unrouted**，布线器 999.28/1000；`import-ses` 得到 504 段走线 + 80 过孔，`drc` 0 违规，`check` **38 网络 0 未连**。两层版同样的网表是 998.93/1000 且留 1 根没布完，差别就在这里。
+
+制造文件从 7 层变 9 层：`In1_Cu.g2`、`In2_Cu.g3` 插在顶层和底层之间，`%TF.FileFunction` 按真实堆叠编号（四层时底层是 `Copper,L4,Bot`）。
+
+内层平面由 `fill` 自己算，不走 KiCad。这里有个必须处理的细节：内层没有任何表面焊盘，铺铜的"种子"只能来自**缝合过孔**——没有它们，洪泛填充一个格子都填不出来，平面会是空的。填出来的铜写成 `filled_polygon`，KiCad 打开就是已经填好的状态。
+
+叠层报告也跟着变：
+
+```
+$ pcbk stackup build/p4can3_4l_routed.kicad_pcb
+stackup  4 layers, 1.60 mm, FR4 er 4.2, 0.035 mm copper
+F.Cu    copper   0.035 mm
+prepreg FR4      0.200 mm
+In1.Cu  copper   0.035 mm
+core    FR4      1.060 mm
+...
+50 Ω single-ended: 0.339 mm wide
+inner layers are stripline, 1.060 mm between the two planes
+50 Ω inner trace: 1.390 mm wide
+```
+
+两层 1.6 mm 板上 0.15 mm 线是 149.8 Ω，四层板表层同样 0.15 mm 是 54 Ω——外层下面只剩 0.2 mm prepreg，这才是四层真正买到的东西，不只是多两层走线。
+
+内层可以单独看：`pcbk svg <pcb> -o in1.svg --layer In1`（`In2` 同理），平面、反焊盘、过孔一眼能分清。
+
+![四层正面](docs/p4can3_4l_F.png)
+![四层 In1 地平面](docs/p4can3_4l_In1.png)
+
+*左：四层版正面，只剩扇出和短线；右：In1 整层 GND 平面，孔位与反焊盘以外全是铜。*
+
+写这段时抓到的一个真问题：Gerber 的铺铜原来是"整块铜 + 只挖焊盘"，同层的信号走线没有挖。两层板上信号线和铺铜叠在一起，Gerber 里就是短接——KiCad 打开是好的（zone 会自己填），投板文件是坏的。现在同层异网的走线和过孔按"线宽 + 两侧间距"擦除，和 `fill` 的口径一致。
 
 ## 端到端案例
 
@@ -744,7 +802,7 @@ SELF-CHECK PASSED (no KiCad needed)
 |---|---|---|---|
 | 合规板（8 器件） | 0 违规 | 0 几何违规 | 一致 |
 | 0.1mm 焊盘间距 | `CLEARANCE measured=0.100` | `clearance actual 0.1000 mm` | 零误差 |
-| Gerber 七层 + 钻孔 | 逐对象坐标 | 逐对象坐标 | 全 match |
+| Gerber 七层（四层九层）+ 钻孔 | 逐对象坐标 | 逐对象坐标 | 全 match |
 
 官方报告里仍会出现 `lib_footprint_issues`（封装库未注册）和 `unconnected_items`（未布线，本就不做），两者都不属于几何规则。
 
