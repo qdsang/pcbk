@@ -47,9 +47,15 @@ pub fn untangle(nl: &mut Netlist) -> usize {
 
         self_pts.sort_by(|a, b| key(a.1).partial_cmp(&key(b.1)).unwrap_or(std::cmp::Ordering::Equal));
 
-        // The net currently on each pin, tagged with where its far end sits.
-        let mut items: Vec<(String, f64)> = Vec::new();
-        for (pin, _) in &self_pts {
+        // Only pins with a resolvable, two-ended net can take part: a net with
+        // three or more ends has no single far point to line up against, and a
+        // pin with no far end has nothing to swap with. Collect those as one
+        // set, then pair them by position with the same set ordered by far
+        // position. The earlier version paired the full pin list against the
+        // shorter candidate list, which shifted every net by as many pins as
+        // had been skipped.
+        let mut cand: Vec<(String, f64, f64, String)> = Vec::new();
+        for (pin, (px, py)) in &self_pts {
             let pstr = pin.to_string();
             let Some(net) = nl
                 .nets
@@ -58,7 +64,6 @@ pub fn untangle(nl: &mut Netlist) -> usize {
             else {
                 continue;
             };
-            // A net with three ends has no single far point to line up against.
             if net.pins.len() != 2 {
                 continue;
             }
@@ -68,31 +73,26 @@ pub fn untangle(nl: &mut Netlist) -> usize {
             let Some(far) = pin_xy(nl, far_ref, far_pin) else {
                 continue;
             };
-            items.push((net.name.clone(), key(far)));
+            cand.push((pstr, key((*px, *py)), key(far), net.name.clone()));
         }
-        if items.len() < 2 {
+        if cand.len() < 2 {
             continue;
         }
-        items.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
 
-        // Build the permutation, then apply it in one pass so removing a pin
-        // from one net cannot shift the lookup for the next.
-        let plan: Vec<(String, String)> = self_pts
+        let mut by_pos = cand.clone();
+        by_pos.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+        let mut by_far = cand.clone();
+        by_far.sort_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal));
+
+        // Same set on both sides, so this is a permutation and nothing else.
+        let plan: Vec<(String, String)> = by_pos
             .iter()
-            .zip(items.iter())
-            .map(|((pin, _), (net, _))| (pin.to_string(), net.clone()))
+            .zip(by_far.iter())
+            .map(|(p, n)| (p.0.clone(), n.3.clone()))
             .collect();
 
-        // Strip only the pins this permutation actually claims. The previous
-        // version removed every pin of the part and wrote back just the planned
-        // ones, so a pin whose net has three or more ends — GND, EN — or whose
-        // far point could not be resolved, silently lost its net. On the ESP32
-        // board that quietly unwired J2.3 (EN) and J2.15 (GND), and nothing
-        // downstream noticed because a pad with no net is not a violation.
-        // Strip only the pins this permutation claims, then write the plan
-        // back. Pins it does not claim — anything on a net with three or more
-        // ends, whose far point cannot be resolved — were never removed, so
-        // they must not be re-added either.
+        // Strip only the pins this permutation claims, then write it back. Pins
+        // on a multi-ended net were never removed, so they must not be re-added.
         let planned: Vec<String> = plan.iter().map(|(p, _)| p.clone()).collect();
         for net in nl.nets.iter_mut() {
             net.pins
