@@ -219,36 +219,6 @@ struct Fixed {
 /// Remove one rectangle from a set, splitting it into the at most four
 /// rectangles that remain. This is what makes "reserve a corridor, then pack"
 /// possible: the corridors are just holes the packer never sees.
-fn subtract(
-    rects: Vec<(f64, f64, f64, f64)>,
-    hole: (f64, f64, f64, f64),
-) -> Vec<(f64, f64, f64, f64)> {
-    let mut out = Vec::new();
-    for r in rects {
-        if !overlaps(r, hole) {
-            out.push(r);
-            continue;
-        }
-        if hole.1 > r.1 {
-            out.push((r.0, r.1, r.2, hole.1));
-        }
-        if hole.3 < r.3 {
-            out.push((r.0, hole.3, r.2, r.3));
-        }
-        let (y0, y1) = (r.1.max(hole.1), r.3.min(hole.3));
-        if y0 < y1 {
-            if hole.0 > r.0 {
-                out.push((r.0, y0, hole.0, y1));
-            }
-            if hole.2 < r.2 {
-                out.push((hole.2, y0, r.2, y1));
-            }
-        }
-    }
-    out.retain(|q| q.2 - q.0 > 0.3 && q.3 - q.1 > 0.3);
-    out
-}
-
 fn escape_bands(p: &Part, escape: f64) -> Vec<(f64, f64, f64, f64)> {
     let mut pts: Vec<(f64, f64)> = Vec::new();
     let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
@@ -323,7 +293,10 @@ fn pack_region(
     weights: &Weights,
 ) -> bool {
     let (x0, y0, x1, y1) = r;
-    let gap = LANE;
+    // Inside a fence the solder gap is what matters: LANE is the space a trace
+    // needs between neighbours, and packing every 0402 that far apart does not
+    // fit a reference-grade board.
+    let gap = 0.6;
 
     // The chip anchors the room. Everything else is packed into whatever
     // rectangles survive once its body, its two fanout corridors and a lane
@@ -340,28 +313,74 @@ fn pack_region(
         .filter(|&i| nl.parts[i].spec.pads().len() >= 10)
         .max_by_key(|&i| nl.parts[i].spec.pads().len());
 
-    let mut free: Vec<(f64, f64, f64, f64)> = vec![(x0 + gap, y0 + gap, x1 - gap, y1 - gap)];
+
+    // Parts that already have coordinates are layout decisions: the module at
+    // the antenna end, the header rows, the USB shell at the board edge. Their
+    // copper is an obstacle for this region just like the chip's fanout, so it
+    // and the fence are settled before anything is packed.
+    let mut fixed: Vec<(f64, f64, f64, f64)> = Vec::new();
+    for (k, p) in nl.parts.iter().enumerate() {
+        if !p.placed || idxs.contains(&k) {
+            continue;
+        }
+        let (mut bx0, mut by0, mut bx1, mut by1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        for pad in p.spec.pads() {
+            let (dx, dy) = crate::board::rotate(pad.x, pad.y, p.rot);
+            let (px, py) = (p.x + dx, p.y + dy);
+            bx0 = bx0.min(px - pad.w / 2.0);
+            bx1 = bx1.max(px + pad.w / 2.0);
+            by0 = by0.min(py - pad.h / 2.0);
+            by1 = by1.max(py + pad.h / 2.0);
+        }
+        if bx0 > bx1 {
+            continue;
+        }
+        // A module's outline is its own copper; a full lane on the side facing
+        // a free region eats the region (the WROOM pad row sits 1.1 mm off
+        // it). Big parts get half a lane, small ones a full lane.
+        let clear = if p.spec.pads().len() >= 10 { 0.5 } else { 0.9 };
+        fixed.push((bx0 - clear, by0 - clear, bx1 + clear, by1 + clear));
+    }
+
     let mut bands: Vec<(f64, f64, f64, f64)> = Vec::new();
 
     if let Some(ci) = chip {
         let (w, h) = size[ci];
-        if w + 2.0 * gap > (x1 - x0) || h + 2.0 * gap > (y1 - y0) {
-            return false;
-        }
         // A module sits at the top of its room with the connectors below it,
         // which is how the boards this models are drawn by hand.
         let cx = (x0 + x1) / 2.0;
         let cy = y0 + gap + h / 2.0;
         nl.parts[ci].x = cx;
         nl.parts[ci].y = cy;
-        free = subtract(
-            free,
-            (cx - w / 2.0 - PAD_GAP, cy - h / 2.0 - PAD_GAP, cx + w / 2.0 + PAD_GAP, cy + h / 2.0 + PAD_GAP),
-        );
+        fixed.push((cx - w / 2.0 - PAD_GAP, cy - h / 2.0 - PAD_GAP, cx + w / 2.0 + PAD_GAP, cy + h / 2.0 + PAD_GAP));
         bands = escape_bands(&nl.parts[ci], ESCAPE);
         for b in &bands {
-            free = subtract(free, *b);
+            fixed.push(*b);
         }
+    }
+
+    // The fence shrinks to the largest rectangle the fixed copper leaves. A
+    // free list cut by guillotine slices a 4 mm strip into slivers that fit
+    // nothing; shrinking one edge at a time keeps it a single room.
+    let mut eff = (x0 + gap, y0 + gap, x1 - gap, y1 - gap);
+    for f in &fixed {
+        if !overlaps(eff, *f) {
+            continue;
+        }
+        let (l, r, b, t) = (f.2 - eff.0, eff.2 - f.0, f.3 - eff.1, eff.3 - f.1);
+        let m = l.min(r).min(b).min(t);
+        if m == l {
+            eff.0 = f.2;
+        } else if m == r {
+            eff.2 = f.0;
+        } else if m == b {
+            eff.1 = f.3;
+        } else {
+            eff.3 = f.1;
+        }
+    }
+    if eff.2 <= eff.0 || eff.3 <= eff.1 {
+        return false;
     }
 
     let mut rest: Vec<usize> = idxs.to_vec();
@@ -374,48 +393,39 @@ fn pack_region(
             .unwrap_or(std::cmp::Ordering::Equal)
     });
 
-    let mut placed_any = false;
+    // Rows of equal-height cells, filled left to right. One cell is the body
+    // plus exactly one gap; counting the gap twice is what made a 4.4 mm strip
+    // hold a single column of 0402s.
+    let (mut rx, mut ry, mut rowh) = (eff.0, eff.1, 0.0);
     for &i in &rest {
         let (w, h) = size[i];
-        // Tightest rectangle that fits, top-left corner of it: a small cap ends
-        // up in a narrow slot beside the chip instead of in the open row below.
-        let mut best: Option<(usize, f64, f64, f64)> = None;
-        for (k, f) in free.iter().enumerate() {
-            if f.2 - f.0 >= w + PAD_GAP && f.3 - f.1 >= h + PAD_GAP {
-                let area = (f.2 - f.0) * (f.3 - f.1);
-                if best.map(|b| area < b.1).unwrap_or(true) {
-                    best = Some((k, area, f.0 + w / 2.0, f.1 + h / 2.0));
-                }
-            }
+        let (cw, ch) = (w + gap, h + gap);
+        if rx + cw > eff.2 + 1e-9 {
+            rx = eff.0;
+            ry += rowh;
+            rowh = 0.0;
         }
-        let Some((k, _, px, py)) = best else {
+        if ry + ch > eff.3 + 1e-9 {
+            if std::env::var("PCBK_PACK_DEBUG").is_ok() {
+                eprintln!(
+                    "  pack fails at {}: want {:.2}x{:.2}, room {:?}",
+                    nl.parts[i].reference,
+                    cw,
+                    ch,
+                    (
+                        ((eff.2 - eff.0) as i32),
+                        ((eff.3 - eff.1) as i32),
+                        nl.parts[i].reference.clone()
+                    )
+                );
+            }
             return false;
-        };
-        nl.parts[i].x = px;
-        nl.parts[i].y = py;
-        placed_any = true;
-        let grown = (px - w / 2.0 - PAD_GAP, py - h / 2.0 - PAD_GAP, px + w / 2.0 + PAD_GAP, py + h / 2.0 + PAD_GAP);
-        let f = free.remove(k);
-        let mut pieces: Vec<(f64, f64, f64, f64)> = Vec::new();
-        if grown.1 > f.1 {
-            pieces.push((f.0, f.1, f.2, grown.1));
         }
-        if grown.3 < f.3 {
-            pieces.push((f.0, grown.3, f.2, f.3));
-        }
-        let (ty0, ty1) = (f.1.max(grown.1), f.3.min(grown.3));
-        if ty0 < ty1 {
-            if grown.0 > f.0 {
-                pieces.push((f.0, ty0, grown.0, ty1));
-            }
-            if grown.2 < f.2 {
-                pieces.push((grown.2, ty0, f.2, ty1));
-            }
-        }
-        free.extend(pieces);
-        free.retain(|q| q.2 - q.0 > 0.3 && q.3 - q.1 > 0.3);
+        nl.parts[i].x = rx + cw / 2.0;
+        nl.parts[i].y = ry + ch / 2.0;
+        rx += cw;
+        rowh = rowh.max(ch);
     }
-    let _ = placed_any;
 
     let mut rects: Vec<(f64, f64, f64, f64)> = vec![(0.0, 0.0, 0.0, 0.0); nl.parts.len()];
     let origin: Vec<(f64, f64)> = idxs.iter().map(|&i| (nl.parts[i].x, nl.parts[i].y)).collect();
@@ -458,6 +468,13 @@ fn pack_region(
         }
         for b in &bands {
             if overlaps(grown, *b) {
+                ok = false;
+                break;
+            }
+        }
+        // Fixed parts are as solid as the corridor walls.
+        for f in &fixed {
+            if overlaps(grown, *f) {
                 ok = false;
                 break;
             }
@@ -1102,11 +1119,11 @@ pub fn open_lanes(nl: &mut crate::model::Netlist) -> Vec<String> {
     let mut last = Vec::new();
     for _ in 0..TRIES {
         let b = crate::board::from_netlist(nl);
-        let rt = crate::routability::run(&b, 0.9, 0.15, 0.2);
+        let rt = crate::routability::run(&b, 0.9, 0.12, 0.2);
         if rt.blocked.is_empty() {
             return Vec::new();
         }
-        last = rt.blocked.iter().map(|x| format!("{}.{}", x.label, x.net)).collect();
+        last = rt.blocked.iter().map(|x| format!("{}.{}(by {})", x.label, x.net, x.nearest)).collect();
 
         let mut done: Vec<String> = Vec::new();
         for blk in &rt.blocked {
@@ -1116,6 +1133,11 @@ pub fn open_lanes(nl: &mut crate::model::Netlist) -> Vec<String> {
             }
             done.push(refd.clone());
             let Some(i) = nl.parts.iter().position(|p| p.reference == refd) else { continue };
+            // A part with explicit coordinates is a layout decision, not a
+            // packing result: moving it would fight the author. Report it instead.
+            if nl.parts[i].placed {
+                continue;
+            }
             let near = blk.nearest.split('.').next().unwrap_or("");
             let away: Vec<(f64, f64)> = {
                 let (px, py) = (nl.parts[i].x, nl.parts[i].y);
