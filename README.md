@@ -565,6 +565,7 @@ bash scripts/boardc_build.sh examples/esp32dev.nl build/esp32
 | ESP32 分区版 | `examples/esp32dev_regions.nl` | 同上，全部坐标去掉 | 四个 fence region，布局 0.5 s、DRC 0 |
 | 传感器节点 | `examples/node.nl` | 32 器件 / 124 pad / 26 net，100×75 | QFP-48 主控 + 多页原理图 |
 | 官方 DevKitC 复刻 | `examples/esp32-devkitc.nl` | 26 器件 / 161 pad / 43 net，54.4×27.9 | 按 Espressif 官方 BOM 与尺寸：WROOM-32E、CP2102N、AMS1117、Micro-USB、2×19 排针 |
+| ESP32 三路 CAN | `examples/esp32can3.nl` | 50 器件 / 273 pad / 51 net，80×60 | WROOM-32E + CP2102N/Micro-USB + 3×MCP2515 + 3×SN65HVD230 + 3×120 Ω + 3×2P 端子，双层两面铺铜 |
 
 ![流水灯](docs/chaser_board.png)
 
@@ -602,6 +603,32 @@ pcbk import-ses build/devkitc.kicad_pcb build/devkitc.ses -o build/devkitc_route
 样板板的坐标都是手写的——这是刻意的，样板要当"正确长什么样"的参照。自动布局见上面一节：能出 0 未连的板，但摆位精度不如人。
 
 三块样板都是 **0 未连**：布线器收尾时留下的半截线由 `import-ses` 自己接上，见下面"收尾"。
+
+
+### ESP32 三路 CAN 开发板
+
+`examples/esp32can3.nl`：80×60 mm、双层、两面铺 GND、四角 M3 安装孔。主控 WROOM-32E，CP2102N + Micro-USB 管串口与自动下载，三路 CAN 各由一颗 MCP2515（SPI 转 CAN，配 8 MHz 3225 晶振）+ 一颗 SN65HVD230 收发器 + 120 Ω 终端 + 2P 螺钉端子组成。三路共用 SPI（SCK=IO18、MISO=IO19、MOSI=IO23），CS 分别是 IO5 / IO17 / IO16，INT 分别是 IO34 / IO35 / IO32；其余没被占用的 GPIO 从 1×15 排针引出。MCP2515 的 RESET 直接接 3V3，省掉一路复位上拉。
+
+三条通道按 y = 12 / 30 / 48 三条水平带排布，每带从左到右是 MCP2515、8 MHz 晶振、收发器、120 Ω、端子。SPI 总线从模组右侧扇形展开，直接进入第一列 MCP2515，通道之间不交叉。
+
+![三路 CAN 正面](docs/esp32can3_F.png)
+![三路 CAN 背面](docs/esp32can3_B.png)
+
+*80×60 三路 CAN 板：左半是模组、USB、串口、电源和自动下载，右半是三条等高的 CAN 通道带，背面承接第二层走线。*
+
+![三路 CAN 3D](docs/esp32can3_3d.png)
+
+```bash
+python3 scripts/gen_esp32can.py            # 生成 examples/esp32can3.nl
+pcbk build examples/esp32can3.nl -o build/can3.kicad_pcb
+pcbk dsn   build/can3.kicad_pcb -o build/can3.dsn
+fastroute  -de build/can3.dsn -do build/can3.ses -mp 32 --max-time 120
+pcbk import-ses build/can3.kicad_pcb build/can3.ses -o build/can3_routed.kicad_pcb
+```
+
+实测：50 器件 / 273 pad / 51 net，`audit` 214 脚全在板上，`routability` 273 个焊盘全部可出线，`drc` 0 error，`check` **51 网络 0 未连**、0 幽灵铜、0 悬空端点；873 段走线 + 141 过孔（其中 56 个 GND 缝合孔），102 段由 `import-ses` 桥接。BOM 24 行 50 器件，Gerber 7 层 + 钻，`panel` 2×2 出 172×132 mm 拼板。
+
+这块板也把自动布局的边界露出来了：50 个器件的网表交给 SA 摆，SA 会把 CP2102N 和第一颗 MCP2515 压到模组焊盘上——14 条 CLEARANCE、最深 −0.535 mm，另有 8 个焊盘被围死。结构性的位置（模组、USB、三条通道、端子、电源电容、自动下载区）只能由人写死，剩下的阻容再交给 SA。写死之后 DRC 一次过，布线器一次收满分。
 
 ## 端到端案例
 
