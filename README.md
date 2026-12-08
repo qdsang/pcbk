@@ -564,6 +564,7 @@ bash scripts/boardc_build.sh examples/esp32dev.nl build/esp32
 | ESP32 开发板 | `examples/esp32dev.nl` | 27 器件 / 156 pad / 42 net，100×70 | `fp` 自定义 38 脚模块、USB-C、SOT-223、轻触开关 |
 | ESP32 分区版 | `examples/esp32dev_regions.nl` | 同上，全部坐标去掉 | 四个 fence region，布局 0.5 s、DRC 0 |
 | 传感器节点 | `examples/node.nl` | 32 器件 / 124 pad / 26 net，100×75 | QFP-48 主控 + 多页原理图 |
+| 官方 DevKitC 复刻 | `examples/esp32-devkitc.nl` | 26 器件 / 161 pad / 43 net，54.4×27.9 | 按 Espressif 官方 BOM 与尺寸：WROOM-32E、CP2102N、AMS1117、Micro-USB、2×19 排针 |
 
 ![流水灯](docs/chaser_board.png)
 
@@ -572,6 +573,31 @@ bash scripts/boardc_build.sh examples/esp32dev.nl build/esp32
 ![ESP32 开发板](docs/esp32_board.png)
 
 *ESP32 开发板：模块 38 pad 分列两侧，USB-C 落在底边中间，AMS1117 与两颗轻触开关在右下。*
+
+### 官方 DevKitC V4 尺寸复刻
+
+`examples/esp32-devkitc.nl` 不是自拟板：轮廓 54.4×27.9 mm（含天线）、板体 48.26×27.94、两排 2×19 排针、2.54 mm 栅格，器件按官方原理图取 WROOM-32E、CP2102N、AMS1117-3.3、Micro-USB、两颗 S8050 做自动下载、EN/BOOT 按键，阻容 0402/0805。
+
+![DevKitC 正面](docs/devkitc_front.png)
+![DevKitC 背面](docs/devkitc_back.png)
+
+*官方尺寸复刻板：正面布器件与走线，背面只有底层铜。模组占右半边，USB 在左端，排针沿上下两缘。*
+
+```bash
+pcbk build examples/esp32-devkitc.nl -o build/devkitc.kicad_pcb
+pcbk dsn   build/devkitc.kicad_pcb -o build/devkitc.dsn
+fastroute  -de build/devkitc.dsn -do build/devkitc.ses -mp 40 --max-time 60
+pcbk import-ses build/devkitc.kicad_pcb build/devkitc.ses -o build/devkitc_routed.kicad_pcb
+```
+
+实测：26 器件 / 161 pad / 43 net，`audit` 140 脚全在板上，`routability` 每个焊盘都有出线，`drc` 0 error，`check` **43 网络 0 未连**、0 幽灵铜、43 个单岛网络。BOM 15 行 26 器件，与网表一致；Gerber 7 层 + 钻。
+
+这块板暴露了两个**同封装豁免掩盖的错**，都写在本仓库的焊盘定义里，值得单列：
+
+- QFN-28 的上下两排焊盘被写成 0.9×0.25（沿 x 长、沿 y 窄），而它们本该是 0.25×0.9。相邻焊盘横向重叠 0.4 mm，DRC 不报——同一封装内的焊盘对本来就不做间距检查，这是包络几何的职责。布线器却因此永远扇不出上排的 5V/3V3，跑 200 轮仍剩 2 条未连。
+- ESP32 模组 38 个焊盘同理被写成 1.7×0.9，相邻 pad 重叠 0.43 mm，`routability` 把整排记成墙。
+
+改对长宽后，同一份网表、同一套坐标，从"3 条未连、110 条布线器自认修不好的违规"变成"0 未连、0 违规"。教训：**同封装豁免只该用于真实固定的包络**，写错的长宽拿它当挡箭牌，会把几何错误藏到布线阶段。
 
 样板板的坐标都是手写的——这是刻意的，样板要当"正确长什么样"的参照。自动布局见上面一节：能出 0 未连的板，但摆位精度不如人。
 
