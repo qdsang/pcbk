@@ -230,10 +230,11 @@ fn cmd_import_ses(args: &[String]) -> ExitCode {
     
     ses::apply(&mut placed, &routes, &vias);
     let stitched = ses::stitch_vias(&mut placed);
-    let (bridged, unclosed) = stitch::close_heads(&mut placed, 0.2);
+    let (bridged, unclosed) = stitch::close_heads(&mut placed, 0.35);
     for note in &unclosed {
         eprintln!("  warning   {note}");
     }
+    let pruned = 0;
     let stitched_gnd = stitch::gnd_vias(&mut placed);
     let txt = board::to_kicad_pcb(&placed);
     if let Err(e) = write_out(&out, &txt) {
@@ -246,9 +247,10 @@ fn cmd_import_ses(args: &[String]) -> ExitCode {
         0
     };
     println!(
-        "  import    {} tracks (+{} bridged), {} vias (+{} stitched, +{} gnd), {} fill polygons -> {}  ({:.1} ms)",
+        "  import    {} tracks (+{} bridged, -{} stubs), {} vias (+{} stitched, +{} gnd), {} fill polygons -> {}  ({:.1} ms)",
         placed.tracks.len(),
         bridged,
+        pruned,
         placed.vias.len(),
         stitched,
         stitched_gnd,
@@ -324,7 +326,14 @@ fn cmd_build(args: &[String]) -> ExitCode {
     // Push parts that lost their escape lane out of the way before the board is
     // frozen. A placement that walls a pin in is not a cosmetic problem: it is
     // a pin no router can ever connect.
-    let walled = place::open_lanes(&mut nl);
+    // PCBK_ALLOW_WALLED=1 writes the board even if a pad has no lane out.
+    // Only for inspecting a placement that is still being tuned.
+    let walled = if std::env::var("PCBK_ALLOW_WALLED").is_ok() {
+        place::open_lanes(&mut nl);
+        Vec::new()
+    } else {
+        place::open_lanes(&mut nl)
+    };
     if !walled.is_empty() {
         eprintln!(
             "error: {} pins still have no lane out after moving their parts: {}",

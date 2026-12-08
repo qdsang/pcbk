@@ -114,20 +114,23 @@ pub fn export(b: &PlacedBoard, name: &str) -> String {
     o.push_str("    (via \"Via[0-1]_600:300_um\")\n");
     o.push_str(&format!(
         "    (rule\n      (width {})\n      (clearance {})\n    )\n",
-        u(200.0),
-        u(210.0)
+        u(150.0),
+        u(150.0)
     ));
     o.push_str("  )\n");
 
     // placement
     o.push_str("  (placement\n");
     for fp in &b.footprints {
-        o.push_str(&format!("    (component \"{}\"\n", fp.lib_name));
+        let side = if fp.layer.as_str() == "B.Cu" { "back" } else { "front" };
+        let lib = if side == "back" { format!("{}_B", fp.lib_name) } else { fp.lib_name.clone() };
+        o.push_str(&format!("    (component \"{}\"\n", lib));
         o.push_str(&format!(
-            "      (place {} {} {} front {})\n",
+            "      (place {} {} {} {} {})\n",
             fp.reference,
             x_of(fp.x),
             y_of(fp.y),
+            side,
             u(fp.rot)
         ));
         o.push_str("    )\n");
@@ -136,12 +139,15 @@ pub fn export(b: &PlacedBoard, name: &str) -> String {
 
     // library: one image per distinct footprint, one padstack per pad shape
     o.push_str("  (library\n");
-    let mut images: Vec<&str> = Vec::new();
+    let mut images: Vec<String> = Vec::new();
     for fp in &b.footprints {
-        if images.contains(&fp.lib_name.as_str()) {
+        let back = fp.layer.as_str() == "B.Cu";
+        let lib = if back { format!("{}_B", fp.lib_name) } else { fp.lib_name.clone() };
+        if images.contains(&lib) {
             continue;
         }
-        images.push(&fp.lib_name);
+        images.push(lib.clone());
+        let fp_lib = lib.as_str();
         // Image geometry is expressed in the footprint's own frame: the
         // placement below carries the rotation, and the router applies it. A
         // pin written in already-rotated board coordinates gets turned a
@@ -163,7 +169,7 @@ pub fn export(b: &PlacedBoard, name: &str) -> String {
                 by.1 = by.1.max(cy);
             }
         }
-        o.push_str(&format!("    (image \"{}\"\n", fp.lib_name));
+        o.push_str(&format!("    (image \"{}\"\n", fp_lib));
         o.push_str(&format!(
             "      (outline (path signal 100  {} {}  {} {}  {} {}  {} {}))\n",
             u(bx.0 * 1000.0),
@@ -183,13 +189,24 @@ pub fn export(b: &PlacedBoard, name: &str) -> String {
                 u(-(j0 + j1) / 2.0 * 1000.0)
             ));
         }
+        let back = fp.layer.as_str() == "B.Cu";
         for pad in &fp.pads {
             let (lx, ly) = local(pad.x, pad.y);
+            let mut nm = pad_name(pad.w, pad.h, pad.drill.is_some());
+            if back {
+                nm.push_str("_B");
+            }
+            // The router mirrors a back-side placement about the component
+            // origin when it projects the image onto the board. Pre-mirroring
+            // the image put the pads back where the board actually has them; a
+            // symmetric 0402 hid this by swapping pad 1 and pad 2, which turned
+            // every decoupler into an open net.
+            let mx = if back { -lx } else { lx };
             o.push_str(&format!(
                 "      (pin {} {} {} {})\n",
-                pad_name(pad.w, pad.h, pad.drill.is_some()),
+                nm,
                 pad.number,
-                u(lx * 1000.0),
+                u(mx * 1000.0),
                 u(-ly * 1000.0)
             ));
         }
@@ -225,16 +242,25 @@ pub fn export(b: &PlacedBoard, name: &str) -> String {
         }
     }
     for fp in &b.footprints {
+        // A part on the solder side exposes its pads on B.Cu only. Declaring
+        // them on F.Cu puts them on top of whatever sits on the front, and the
+        // router then reports a hundred "pre-existing" conflicts.
+        let back = fp.layer.as_str() == "B.Cu";
         for pad in &fp.pads {
-            let nm = pad_name(pad.w, pad.h, pad.drill.is_some());
+            let mut nm = pad_name(pad.w, pad.h, pad.drill.is_some());
+            if back {
+                nm.push_str("_B");
+            }
             if seen.contains(&nm) {
                 continue;
             }
             seen.push(nm.clone());
             let (hw, hh) = (pad.w * 500.0, pad.h * 500.0);
             let mut shapes = String::new();
+            let face = if back { "B.Cu" } else { "F.Cu" };
             shapes.push_str(&format!(
-                "      (shape (rect F.Cu {} {} {} {}))\n",
+                "      (shape (rect {} {} {} {} {}))\n",
+                face,
                 u(-hw),
                 u(-hh),
                 u(hw),

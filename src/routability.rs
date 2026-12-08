@@ -21,6 +21,8 @@ pub struct Pad {
     pub w: f64,
     pub h: f64,
     pub net: usize,
+    /// Side of the board. Parts on opposite sides cannot block each other.
+    pub back: bool,
     /// Which footprint this pad belongs to. Two pads of the same part are
     /// spaced by the package, not by placement: the 0.75 mm between two 0603
     /// pads is where a trace actually goes, so counting a neighbour pad of the
@@ -52,6 +54,7 @@ fn gather(b: &PlacedBoard) -> Vec<Pad> {
                 w,
                 h,
                 net: pad.net,
+                back: fp.layer == Layer::Back,
                 fp: fi,
             });
         }
@@ -118,7 +121,7 @@ pub fn run(b: &PlacedBoard, escape: f64, clearance: f64, width: f64) -> Report {
             let outside = x0 < edge || y0 < edge || x1 > bw - edge || y1 > bh - edge;
             let mut hit = outside;
             for (j, q) in pads.iter().enumerate() {
-                if i == j || p.fp == q.fp {
+                if i == j || p.fp == q.fp || p.back != q.back {
                     continue;
                 }
                 let g = box_gap(x0, y0, x1, y1, q);

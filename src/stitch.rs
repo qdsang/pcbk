@@ -451,3 +451,4 @@ pub fn gnd_vias(b: &mut PlacedBoard) -> usize {
     }
     added.len()
 }
+

@@ -335,6 +335,14 @@ pub fn parse_netlist(src: &str) -> Result<Netlist, String> {
                 if parts.iter().any(|p| p.reference == toks[1]) {
                     return Err(err(&format!("duplicate reference `{}`", toks[1])));
                 }
+                // `back` puts the part on the solder side. Real boards put the
+                // decouplers under the module for exactly this reason: the
+                // front is out of room at reference dimensions.
+                let layer = if toks.iter().any(|t| t.eq_ignore_ascii_case("back")) {
+                    Layer::Back
+                } else {
+                    Layer::Front
+                };
                 parts.push(Part {
                     reference: toks[1].to_string(),
                     value: toks[2].to_string(),
@@ -342,7 +350,7 @@ pub fn parse_netlist(src: &str) -> Result<Netlist, String> {
                     x,
                     y,
                     rot,
-                    layer: Layer::Front,
+                    layer,
                     placed,
                 });
             }

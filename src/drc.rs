@@ -138,11 +138,20 @@ pub fn run(b: &PlacedBoard, rules: &Rules) -> DrcReport {
     struct Tagged<'a> {
         fp: &'a str,
         pad: &'a AbsPad,
+        // Solder-side parts cannot clash with front-side copper, and a
+        // through-hole header is on both sides, so it never gets a pass.
+        back: bool,
+        through: bool,
     }
     let mut all: Vec<Tagged> = Vec::new();
     for fp in &b.footprints {
         for p in &fp.pads {
-            all.push(Tagged { fp: &fp.reference, pad: p });
+            all.push(Tagged {
+                fp: &fp.reference,
+                pad: p,
+                back: fp.layer.as_str() == "B.Cu",
+                through: p.drill.is_some(),
+            });
         }
     }
 
@@ -198,6 +207,9 @@ pub fn run(b: &PlacedBoard, rules: &Rules) -> DrcReport {
             }
             if all[i].fp == all[j].fp {
                 continue; // within one footprint, the package geometry defines it
+            }
+            if all[i].back != all[j].back && !all[i].through && !all[j].through {
+                continue; // opposite sides
             }
             let d = pad_distance(a, bpad);
             if d < rules.clearance - EPS {
