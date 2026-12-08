@@ -566,6 +566,7 @@ bash scripts/boardc_build.sh examples/esp32dev.nl build/esp32
 | 传感器节点 | `examples/node.nl` | 32 器件 / 124 pad / 26 net，100×75 | QFP-48 主控 + 多页原理图 |
 | 官方 DevKitC 复刻 | `examples/esp32-devkitc.nl` | 26 器件 / 161 pad / 43 net，54.4×27.9 | 按 Espressif 官方 BOM 与尺寸：WROOM-32E、CP2102N、AMS1117、Micro-USB、2×19 排针 |
 | ESP32 三路 CAN | `examples/esp32can3.nl` | 50 器件 / 273 pad / 51 net，80×60 | WROOM-32E + CP2102N/Micro-USB + 3×MCP2515 + 3×SN65HVD230 + 3×120 Ω + 3×2P 端子，双层两面铺铜 |
+| ESP32-P4 三路 CAN | `examples/esp32p4can3.nl` | 38 器件 / 258 pad / 38 net，60×40 | P4 三路内置 TWAI + 3×SN65HVD230，Type-C 直连 USB HS PHY，C6 走 SDIO 供 WiFi/BLE |
 
 ![流水灯](docs/chaser_board.png)
 
@@ -629,6 +630,41 @@ pcbk import-ses build/can3.kicad_pcb build/can3.ses -o build/can3_routed.kicad_p
 实测：50 器件 / 273 pad / 51 net，`audit` 214 脚全在板上，`routability` 273 个焊盘全部可出线，`drc` 0 error，`check` **51 网络 0 未连**、0 幽灵铜、0 悬空端点；873 段走线 + 141 过孔（其中 56 个 GND 缝合孔），102 段由 `import-ses` 桥接。BOM 24 行 50 器件，Gerber 7 层 + 钻，`panel` 2×2 出 172×132 mm 拼板。
 
 这块板也把自动布局的边界露出来了：50 个器件的网表交给 SA 摆，SA 会把 CP2102N 和第一颗 MCP2515 压到模组焊盘上——14 条 CLEARANCE、最深 −0.535 mm，另有 8 个焊盘被围死。结构性的位置（模组、USB、三条通道、端子、电源电容、自动下载区）只能由人写死，剩下的阻容再交给 SA。写死之后 DRC 一次过，布线器一次收满分。
+
+### ESP32-P4 + C6 三路 CAN（60×40）
+
+上一块三路 CAN 板用 MCP2515 走 SPI 转 CAN，每帧都要过一趟 SPI，吞吐被卡在 SPI 时钟和芯片内部 3 个发送缓冲上。这块换掉整套架构：
+
+- **ESP32-P4 自己就有 3 个 TWAI 控制器**，三路 CAN 直接由硬件 CAN 外设驱动，只留 SN65HVD230 收发器。TWAI 只支持 ISO 11898-1 经典帧，FD 帧会被当错误。
+- **P4 内置 USB 2.0 高速 OTG PHY**，USB_DM/DP 直连 16-pin Type-C，配 USB Serial/JTAG 就能烧录和串口，CP2102N、自动下载三极管那一对全部去掉。
+- **P4 没有射频**，WiFi 6 / BLE 由 ESP32-C6（QFN40 5×5）承担，走 4-bit SDIO 挂在 P4 的 SDHOST 上。
+
+板 60×40 mm、双层、两面铺 GND、四角 M2 安装孔。排版是分区写死：Type-C 在左缘，P4 居中偏左，C6 在右中，三路 CAN 按 y=8/20/32 三条水平带排在右侧，两颗 40 MHz 晶振各贴自家芯片，底部一条横排收 22 Ω / CC 下拉 / 去耦 / 指示灯。
+
+![P4 三路 CAN 正面](docs/esp32p4can3_F.png)
+![P4 三路 CAN 背面](docs/esp32p4can3_B.png)
+
+*60×40 三路 CAN 板：左缘 Type-C、中间 P4、右中 C6，右侧三条等高的 CAN 通道带。*
+
+![P4 三路 CAN 3D](docs/esp32p4can3_3d.png)
+
+```bash
+python3 scripts/gen_p4can3.py                # 生成 examples/esp32p4can3.nl
+pcbk build examples/esp32p4can3.nl -o build/p4can3.kicad_pcb
+pcbk dsn   build/p4can3.kicad_pcb -o build/p4can3.dsn
+fastroute  -de build/p4can3.dsn -do build/p4can3.ses -mp 32 --max-time 120
+pcbk import-ses build/p4can3.kicad_pcb build/p4can3.ses -o build/p4can3_routed.kicad_pcb
+```
+
+实测：38 器件 / 258 pad / 38 net，`audit` 152 脚全在板上，`routability` 258 个焊盘全部可出线，`drc` 0 error，`check` **38 网络 0 未连**、0 幽灵铜、0 悬空端点，布线器 998.93/1000。BOM 23 行 38 器件，Gerber 7 层 + 钻。
+
+这块板踩到三个坑，两个是本仓库自己的：
+
+1. **Type-C 焊盘长宽又写反了**。0.3×1.2 的长边落在 0.5 mm 间距方向上，相邻焊盘直接重叠 0.7 mm。同封装焊盘对不做间距检查，DRC 一片绿，布线器却一个焊盘都连不上——12 个 pad 全被记成"blocked by pins"。16P 的真实焊盘是 0.7×0.3，长边沿 x 朝外。
+2. **QFN 焊盘分布写错**。0.4 间距、26 个焊盘要占 10 mm，起始点该是 −5.0；写成 −2.6 后整排焊盘挤到 +7.4，越过本体、压到旁边的阻容。
+3. **导出的 DSN 里 `outline` 被布线器当成 keepout**，不是注释。闭合框把元件内部整块封死，焊盘全在框里的器件（Type-C 就是）一个都扇不出来。现在 `dsn` 不再输出元件 outline，只给焊盘几何；旧的三块样板重跑仍然 0 未连。
+
+局限：QFN104 的 0.4 mm 间距在两层板上是靠"外圈扇出 + 底层绕"硬撑出来的，投板建议改 4 层；网表里的管脚序号是排版占位，投板前要按 P4 datasheet 表 2-1 重新映射。
 
 ## 端到端案例
 

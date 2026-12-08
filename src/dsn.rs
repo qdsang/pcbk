@@ -170,17 +170,12 @@ pub fn export(b: &PlacedBoard, name: &str) -> String {
             }
         }
         o.push_str(&format!("    (image \"{}\"\n", fp_lib));
-        o.push_str(&format!(
-            "      (outline (path signal 100  {} {}  {} {}  {} {}  {} {}))\n",
-            u(bx.0 * 1000.0),
-            u(-by.0 * 1000.0),
-            u(bx.1 * 1000.0),
-            u(-by.0 * 1000.0),
-            u(bx.1 * 1000.0),
-            u(-by.1 * 1000.0),
-            u(bx.0 * 1000.0),
-            u(-by.1 * 1000.0)
-        ));
+        // No component outline. fastroute treats the image outline as a
+        // keepout, not as documentation: a closed loop around a part seals the
+        // whole image interior and every pin inside it is reported as
+        // "blocked by keepouts" and skipped. A Type-C receptacle, whose pads
+        // all sit inside the connector body, lost all 12 of its pins that way.
+        // Pin geometry alone is enough for the router to place the part.
         if let Some((k0, j0, k1, j1)) = body_rect(fp) {
             o.push_str(&format!(
                 "      (pin {} 0 {} {})\n",
