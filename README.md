@@ -186,7 +186,11 @@ hole 4 4 3.2                         # NPTH，0.5–12mm
 
 *丝印：36 字符单线笔画字体，字高 1.0mm、笔画 0.15mm，不压焊盘。*
 
-不做 TrueType 轮廓填充，因为带内孔的字要多切一层负片，一条路径错就整层报废。这一层不做逐对象对账（字体不同，笔画数天然不等），只硬性保证官方 DRC 的 `silk_over_copper` 为 0。**限制**：丝印不避让器件本体，位号密集时可能与元件轮廓重叠。
+不做 TrueType 轮廓填充，因为带内孔的字要多切一层负片，一条路径错就整层报废。这一层不做逐对象对账（字体不同，笔画数天然不等），只硬性保证官方 DRC 的 `silk_over_copper` 为 0。
+
+位号位置只有一个来源：`reference_anchor` 试 10 个候选位（上、下、左、右、四角、再外一圈），每个都要求离**所有**器件的焊盘 0.15 mm 以上，并且避开**已经放下的位号**——写盘的 `pcbk build`、出 Gerber 的丝印层、DRC 和 SVG 预览都走同一个函数，所以"图上看着不压焊盘"和"文件里不压焊盘"是同一件事。这一条是这轮补上的：原先只避焊盘不避位号，两颗 0402 挨着时 `C8` 和 `C9` 会直接叠成一团。
+
+**限制**：丝印不避让器件本体轮廓，也不做旋转；六颗 0402 密排成一列时仍会挤在一起，只能靠改布局或手动调整。
 
 ## 铺铜
 
@@ -554,9 +558,11 @@ bash scripts/boardc_build.sh examples/esp32dev.nl build/esp32
 - **过孔缝合**：上下两层走线端点坐标完全重合却没有过孔（布线器把最后一跳留在了另一层），补一个。只认严格重合，差一点的一律不缝，免得把真断口盖住。
 - **短头补线**：焊盘边上 3mm 以内的同网络走线端点，直线连过去，前提是这条线离别的网络都够远。远的缺口不补，打印成 warning ——那是布局问题，画一条长直线只会把看得见的缺陷变成看不见的短路。
 
+补线本身踩过一个坑：脑子里只有"两个同网络端点，连起来"，忘了看**层**。排针扇出的头都在 `B.Cu`，桥接却写死在 `F.Cu`，于是每补一处就多出一根两面都不挨着的浮空短线——连通性检查里正好是"dangling"。修法是端点带上层号、只桥两边共同所在的那一层（过孔算全层），并且先查中途是否已有同网络铜盖住，已有就跳过。七块样板重跑后 `dangling` 全部归零。
+
 ## 样板
 
-三块板，从入门到难，都能一条命令跑完：
+七块板，从入门到难，都能一条命令跑完（`bash scripts/route.sh examples/<x>.nl build/<x>` 走完整链路：build → audit → routability → dsn → 布线 → import → drc → check）：
 
 | 板 | 网表 | 规模 | 看点 |
 |---|---|---|---|
@@ -566,8 +572,7 @@ bash scripts/boardc_build.sh examples/esp32dev.nl build/esp32
 | 传感器节点 | `examples/node.nl` | 32 器件 / 124 pad / 26 net，100×75 | QFP-48 主控 + 多页原理图 |
 | 官方 DevKitC 复刻 | `examples/esp32-devkitc.nl` | 26 器件 / 161 pad / 43 net，54.4×27.9 | 按 Espressif 官方 BOM 与尺寸：WROOM-32E、CP2102N、AMS1117、Micro-USB、2×19 排针 |
 | ESP32 三路 CAN | `examples/esp32can3.nl` | 50 器件 / 273 pad / 51 net，80×60 | WROOM-32E + CP2102N/Micro-USB + 3×MCP2515 + 3×SN65HVD230 + 3×120 Ω + 3×2P 端子，双层两面铺铜 |
-| ESP32-P4 三路 CAN | `examples/esp32p4can3.nl` | 38 器件 / 258 pad / 38 net，60×40 | P4 三路内置 TWAI + 3×SN65HVD230，Type-C 直连 USB HS PHY，C6 走 SDIO 供 WiFi/BLE |
-| 同上 · 四层版 | 同上，网表加 `stackup 4` | 同上 | In1 做 GND 平面、In2 做信号，布线器 0 根残留，9 层 Gerber |
+| ESP32-P4 三路 CAN | `examples/esp32p4can3.nl` | 38 器件 / 258 pad / 38 net，60×40 | P4 三路内置 TWAI + 3×SN65HVD230，Type-C 直连 USB HS PHY，C6 走 SDIO 供 WiFi/BLE；网表带 `stackup 4`，In1 做 GND 平面、In2 走信号，9 层 Gerber |
 
 ![流水灯](docs/chaser_board.png)
 
@@ -584,7 +589,7 @@ bash scripts/boardc_build.sh examples/esp32dev.nl build/esp32
 ![DevKitC 正面](docs/devkitc_front.png)
 ![DevKitC 背面](docs/devkitc_back.png)
 
-*官方尺寸复刻板：正面布器件与走线，背面只有底层铜。模组占右半边，USB 在左端，排针沿上下两缘。*
+*官方尺寸复刻板：正面布器件与走线，背面是底层走线加一片地铜。模组占右半边，USB 在左端，排针沿上下两缘。*
 
 ```bash
 pcbk build examples/esp32-devkitc.nl -o build/devkitc.kicad_pcb
@@ -593,7 +598,7 @@ fastroute  -de build/devkitc.dsn -do build/devkitc.ses -mp 40 --max-time 60
 pcbk import-ses build/devkitc.kicad_pcb build/devkitc.ses -o build/devkitc_routed.kicad_pcb
 ```
 
-实测：26 器件 / 161 pad / 43 net，`audit` 140 脚全在板上，`routability` 每个焊盘都有出线，`drc` 0 error，`check` **43 网络 0 未连**、0 幽灵铜、43 个单岛网络。BOM 15 行 26 器件，与网表一致；Gerber 7 层 + 钻。
+实测：26 器件 / 161 pad / 43 net，`audit` 140 脚全在板上，`routability` 每个焊盘都有出线，`drc` 0 error，`check` **43 网络 0 未连**、0 幽灵铜、**0 悬空端点**。布线结果 439 段 + 62 过孔（其中 24 个是铺地缝合孔），两面各一块 `pour GND` 拆成 13 个填充岛。BOM 15 行 26 器件，与网表一致；Gerber 7 层 + 钻。
 
 这块板暴露了两个**同封装豁免掩盖的错**，都写在本仓库的焊盘定义里，值得单列：
 
@@ -604,7 +609,7 @@ pcbk import-ses build/devkitc.kicad_pcb build/devkitc.ses -o build/devkitc_route
 
 样板板的坐标都是手写的——这是刻意的，样板要当"正确长什么样"的参照。自动布局见上面一节：能出 0 未连的板，但摆位精度不如人。
 
-三块样板都是 **0 未连**：布线器收尾时留下的半截线由 `import-ses` 自己接上，见下面"收尾"。
+七块样板重跑后都是 **0 未连、0 悬空端点**：布线器收尾时留下的半截线由 `import-ses` 自己接上，见下面"收尾"。
 
 
 ### ESP32 三路 CAN 开发板
@@ -640,14 +645,14 @@ pcbk import-ses build/can3.kicad_pcb build/can3.ses -o build/can3_routed.kicad_p
 - **P4 内置 USB 2.0 高速 OTG PHY**，USB_DM/DP 直连 16-pin Type-C，配 USB Serial/JTAG 就能烧录和串口，CP2102N、自动下载三极管那一对全部去掉。
 - **P4 没有射频**，WiFi 6 / BLE 由 ESP32-C6（QFN40 5×5）承担，走 4-bit SDIO 挂在 P4 的 SDHOST 上。
 
-板 60×40 mm、双层、两面铺 GND、四角 M2 安装孔。排版是分区写死：Type-C 在左缘，P4 居中偏左，C6 在右中，三路 CAN 按 y=8/20/32 三条水平带排在右侧，两颗 40 MHz 晶振各贴自家芯片，底部一条横排收 22 Ω / CC 下拉 / 去耦 / 指示灯。
+板 60×40 mm、四角 M2 安装孔；`examples/esp32p4can3.nl` 里带着 `stackup 4`，所以默认出的是四层板——把那一行删掉就退回两层（同一份排版与网表）。排版是分区写死：Type-C 在左缘，P4 居中偏左，C6 在右中，三路 CAN 按 y=8/20/32 三条水平带排在右侧，两颗 40 MHz 晶振各贴自家芯片，底部一条横排收 22 Ω / CC 下拉 / 去耦 / 指示灯。
 
-![P4 三路 CAN 正面](docs/esp32p4can3_F.png)
-![P4 三路 CAN 背面](docs/esp32p4can3_B.png)
+![P4 三路 CAN 正面](docs/p4can3_4l_F.png)
+![P4 三路 CAN 背面](docs/p4can3_4l_B.png)
 
-*60×40 三路 CAN 板：左缘 Type-C、中间 P4、右中 C6，右侧三条等高的 CAN 通道带。*
+*60×40 四层三路 CAN 板：左缘 Type-C、中间 P4、右中 C6，右侧三条等高的 CAN 通道带。外层只剩扇出与几段短线，密集走线在内层。*
 
-![P4 三路 CAN 3D](docs/esp32p4can3_3d.png)
+![P4 三路 CAN 3D](docs/p4can3_4l_3d.png)
 
 ```bash
 python3 scripts/gen_p4can3.py                # 生成 examples/esp32p4can3.nl
@@ -657,7 +662,7 @@ fastroute  -de build/p4can3.dsn -do build/p4can3.ses -mp 32 --max-time 120
 pcbk import-ses build/p4can3.kicad_pcb build/p4can3.ses -o build/p4can3_routed.kicad_pcb
 ```
 
-实测：38 器件 / 258 pad / 38 net，`audit` 152 脚全在板上，`routability` 258 个焊盘全部可出线，`drc` 0 error，`check` **38 网络 0 未连**、0 幽灵铜、0 悬空端点，布线器 998.93/1000。BOM 23 行 38 器件，Gerber 7 层 + 钻。
+实测（四层）：38 器件 / 258 pad / 38 net，`audit` 258 个焊盘全部在板上且挂对网络，`routability` 258 个焊盘全部可出线，`drc` 0 error，`check` **38 网络 0 未连**、0 幽灵铜、0 悬空端点，450 段走线 + 80 过孔。两层版同一份网表是 998.93/1000 且留 1 根没布完。BOM 23 行 38 器件，Gerber 7 层 + 钻。
 
 这块板踩到三个坑，两个是本仓库自己的：
 

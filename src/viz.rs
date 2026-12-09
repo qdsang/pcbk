@@ -68,7 +68,7 @@ pub fn to_svg_layer(b: &PlacedBoard, scale: f64, layer: Option<u8>) -> String {
             }
             plane.push_str(&format!("{} {}", fmt_num(*x), fmt_num(*y)));
         }
-        plane.push_str("Z\" fill=\"#17624a\"/>\n");
+        plane.push_str("Z\" fill=\"#1b7a58\"/>\n");
     }
     s.push_str(&plane);
 
@@ -95,7 +95,7 @@ pub fn to_svg_layer(b: &PlacedBoard, scale: f64, layer: Option<u8>) -> String {
                             fmt_num(*y)
                         ));
                     }
-                    plane.push_str("Z\" fill=\"#17624a\"/>\n");
+                    plane.push_str("Z\" fill=\"#1b7a58\"/>\n");
                 }
                 s.push_str(&plane);
             }
@@ -225,13 +225,18 @@ pub fn to_svg_layer(b: &PlacedBoard, scale: f64, layer: Option<u8>) -> String {
         ));
     }
 
-    // reference designators above each part
-    for fp in &b.footprints {
-        let (x0, y0, _, _) = fp.pad_bbox();
+    // Reference designators, placed by the same routine the Gerber writer and
+    // the DRC use. A designator dropped blindly above the part stacks on top of
+    // its neighbour as soon as two 0402s sit side by side.
+    const CAP: f64 = 1.3;
+    let refs = crate::gerber::reference_positions(b, CAP);
+    for (i, fp) in b.footprints.iter().enumerate() {
+        let (tx, ty) = refs[i];
+        let tw = crate::silk_font::width(&fp.reference, CAP);
         s.push_str(&format!(
             "<text x=\"{}\" y=\"{}\" font-family=\"monospace\" font-size=\"1.6\" fill=\"#e6edf3\" text-anchor=\"middle\">{}</text>\n",
-            fmt_num((x0 + fp.pad_bbox().2) / 2.0),
-            fmt_num(y0 - 0.8),
+            fmt_num(tx + tw / 2.0),
+            fmt_num(ty + CAP * 0.78),
             fp.reference
         ));
     }

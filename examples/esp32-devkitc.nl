@@ -1,4 +1,7 @@
 board 54.4 27.9 1.6 r1.5
+
+# Official DevKitC pours ground on both sides, same as the real module board.
+pour GND both
 # ESP32-DevKitC V4 replica: official outline, official 2x19 header grid.
 
 fp esp32 -11.430 -9.000 0.9 1.7
@@ -100,15 +103,15 @@ part D1 5V-LED 0805 @ 19.40 17.40
 
 part R1 10k 0402 @ 16.30 4.90
 part R2 10k 0402 @ 16.30 18.90
-part R3 10k 0402 @ 19.40 4.90
+part R3 10k 0402 @ 19.40 5.60
 part R4 10k 0402 @ 19.40 18.90
 part R5 1k 0402 @ 16.30 6.40
 part R6 22R 0402 @ 16.30 20.40
 part R7 22R 0402 @ 19.40 20.40
 
-part C1 10uF 0805 @ 19.40 6.40
+part C1 10uF 0805 @ 19.40 7.35
 part C3 10uF 0805 @ 16.30 7.90
-part C5 1uF 0402 @ 19.40 7.90
+part C5 1uF 0402 @ 19.40 9.05
 part C7 1uF 0402 @ 16.30 17.40
 
 # The four 100 nF decouplers and the LDO line the free column right of the

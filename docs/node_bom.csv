@@ -1,0 +1,12 @@
+Quantity,Value,Footprint,Side,Designators
+8,100nF,pcbk:Chip_0603,top,C1 C2 C3 C4 C5 C6 C7 C8
+4,LED,pcbk:Chip_0603,top,D1 D2 D3 D4
+1,USB,pcbk:HDR-1x4_P2.54mm,top,J1
+1,IO,pcbk:HDR-1x10_P2.54mm,top,J2
+1,PWR,pcbk:HDR-1x2_P2.54mm,top,J3
+8,1k,pcbk:Chip_0603,top,R1 R2 R3 R4 R5 R6 R7 R8
+2,22R,pcbk:Chip_0603,top,R10 R9
+4,KEY,pcbk:HDR-1x2_P2.54mm,top,SW1 SW2 SW3 SW4
+1,STM32G071,pcbk:QFP-48_P0.5mm,top,U1
+1,LDO_3V3,pcbk:SOIC-6_P0.95mm,top,U2
+1,8MHz,pcbk:Chip_0603,top,Y1

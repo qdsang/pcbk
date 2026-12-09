@@ -480,8 +480,9 @@ pub fn render_with(pcb: &PlacedBoard, layer: Layer, opts: &Opts) -> String {
         }
         // 1 mm cap height, 0.15 mm stroke (matches the aperture above)
         const CAP: f64 = 1.0;
-        for fp in &pcb.footprints {
-            let (tx, ty) = reference_anchor(fp, &pcb.footprints, CAP, &pcb.board);
+        let refs = reference_positions(pcb, CAP);
+        for (fi, fp) in pcb.footprints.iter().enumerate() {
+            let (tx, ty) = refs[fi];
             for (a, b) in crate::silk_font::strokes(&fp.reference, tx, ty, CAP) {
                 s.push_str(&format!(
                     "X{}Y{}D02*\nX{}Y{}D01*\n",
@@ -600,6 +601,32 @@ pub(crate) fn reference_anchor(
     cap: f64,
     board: &crate::model::BoardSpec,
 ) -> (f64, f64) {
+    anchor_with(fp, all, cap, board, &[])
+}
+
+/// Every reference designator on the board, in footprint order. Designators
+/// avoid each other, not just the copper: `reference_anchor` on its own only
+/// clears pads, so two 0402s side by side used to stack "C8" and "C9" on top of
+/// one another — legible in the file, unreadable on the board.
+pub(crate) fn reference_positions(b: &crate::board::PlacedBoard, cap: f64) -> Vec<(f64, f64)> {
+    let mut taken: Vec<(f64, f64, f64, f64)> = Vec::new();
+    let mut out = Vec::with_capacity(b.footprints.len());
+    for fp in &b.footprints {
+        let (tx, ty) = anchor_with(fp, &b.footprints, cap, &b.board, &taken);
+        let tw = crate::silk_font::width(&fp.reference, cap);
+        taken.push((tx, ty, tx + tw, ty + cap));
+        out.push((tx, ty));
+    }
+    out
+}
+
+fn anchor_with(
+    fp: &PlacedFp,
+    all: &[PlacedFp],
+    cap: f64,
+    board: &crate::model::BoardSpec,
+    taken: &[(f64, f64, f64, f64)],
+) -> (f64, f64) {
     let tw = crate::silk_font::width(&fp.reference, cap);
     let (x0, y0, x1, y1) = fp.pad_bbox();
     let cx = (x0 + x1) / 2.0;
@@ -630,6 +657,9 @@ pub(crate) fn reference_anchor(
             // 0.15 mm margin = half the silk stroke
             !(r.2 < ox0 - 0.15 || r.0 > ox1 + 0.15 || r.3 < oy0 - 0.15 || r.1 > oy1 + 0.15)
         })
+        || taken
+            .iter()
+            .any(|t| !(r.2 < t.0 - 0.12 || r.0 > t.2 + 0.12 || r.3 < t.1 - 0.12 || r.1 > t.3 + 0.12))
     };
 
     for (tx, ty) in candidates {

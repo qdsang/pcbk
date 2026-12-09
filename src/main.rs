@@ -230,7 +230,7 @@ fn cmd_import_ses(args: &[String]) -> ExitCode {
     
     ses::apply(&mut placed, &routes, &vias);
     let stitched = ses::stitch_vias(&mut placed);
-    let (bridged, unclosed) = stitch::close_heads(&mut placed, 0.35);
+    let (bridged, unclosed) = stitch::close_heads(&mut placed, stitch::MAX_JOIN_MM);
     for note in &unclosed {
         eprintln!("  warning   {note}");
     }

@@ -286,7 +286,8 @@ pub fn to_kicad_pcb_with(b: &PlacedBoard, mask_clearance: f64) -> String {
         o.push_str(&format!("  (net {} \"{}\")\n", i, escape(name)));
     }
 
-    for fp in &b.footprints {
+    let refs = crate::gerber::reference_positions(b, 1.0);
+    for (fi, fp) in b.footprints.iter().enumerate() {
         o.push_str(&format!("  (footprint \"{}\"\n", escape(&fp.lib_name)));
         o.push_str(&format!("    (layer \"{}\")\n", fp.layer.as_str()));
         o.push_str(&format!("    (at {} {}{})\n", fmt_num(fp.x), fmt_num(fp.y), if fp.rot == 0.0 { String::new() } else { format!(" {}", fmt_num(fp.rot)) }));
@@ -297,7 +298,7 @@ pub fn to_kicad_pcb_with(b: &PlacedBoard, mask_clearance: f64) -> String {
         // checked — the old code computed its own position and disagreed with
         // the checker by about a quarter of a millimetre, which is the whole
         // difference between "clean" and "assembly may misread it".
-        let (tx, ty) = crate::gerber::reference_anchor(fp, &b.footprints, 1.0, &b.board);
+        let (tx, ty) = refs[fi];
         let tw = crate::silk_font::width(&fp.reference, 1.0);
         let (bbox_x0, bbox_y0, bbox_x1, bbox_y1) = fp.pad_bbox();
         let ref_y = ty + 0.5 - fp.y;

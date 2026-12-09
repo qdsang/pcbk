@@ -288,12 +288,12 @@ pub fn run(b: &PlacedBoard, rules: &Rules) -> DrcReport {
     // avoid this; the rule exists so the guarantee is checked rather than
     // assumed, and so a board that ran out of space says so out loud.
     const CAP: f64 = 1.0;
-    for fp in &b.footprints {
+    let refs = crate::gerber::reference_positions(b, CAP);
+    for (fi, fp) in b.footprints.iter().enumerate() {
         if fp.reference.is_empty() {
             continue;
         }
-        let (tx, ty) =
-            crate::gerber::reference_anchor(fp, &b.footprints, CAP, &b.board);
+        let (tx, ty) = refs[fi];
         let strokes = crate::silk_font::strokes(&fp.reference, tx, ty, CAP);
         let mut reported = false;
         for other in &b.footprints {

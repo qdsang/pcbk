@@ -19,7 +19,7 @@ use crate::footprint::PadShape;
 const MAX_HEAD_MM: f64 = 3.0;
 
 /// Two track ends of one net this close are one missed junction, not two nets.
-const MAX_JOIN_MM: f64 = 0.4;
+pub const MAX_JOIN_MM: f64 = 0.4;
 
 fn seg_point(a: (f64, f64), b: (f64, f64), p: (f64, f64)) -> f64 {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
@@ -97,13 +97,16 @@ pub fn close_heads(b: &mut PlacedBoard, clearance: f64) -> (usize, Vec<String>) 
         .flat_map(|f| f.pads.iter().cloned())
         .collect();
 
-    let mut ends: Vec<(usize, f64, f64)> = Vec::new();
+    // Layer matters: a hairline bridge drawn on F.Cu between two B.Cu heads
+    // is a floating stub of its own, not a fix.
+    const ANY: u8 = 255;
+    let mut ends: Vec<(usize, f64, f64, u8)> = Vec::new();
     for t in &b.tracks {
-        ends.push((t.net, t.x1, t.y1));
-        ends.push((t.net, t.x2, t.y2));
+        ends.push((t.net, t.x1, t.y1, t.layer));
+        ends.push((t.net, t.x2, t.y2, t.layer));
     }
     for v in &b.vias {
-        ends.push((v.net, v.x, v.y));
+        ends.push((v.net, v.x, v.y, ANY));
     }
 
     let clear_of_others = |a: (f64, f64), c: (f64, f64), net: usize, extra: &[Track]| -> bool {
@@ -153,7 +156,7 @@ pub fn close_heads(b: &mut PlacedBoard, clearance: f64) -> (usize, Vec<String>) 
             continue;
         }
         let mut best: Option<(f64, (f64, f64))> = None;
-        for &(n, x, y) in &ends {
+        for &(n, x, y, _l) in &ends {
             if n != p.net {
                 continue;
             }
@@ -179,7 +182,7 @@ pub fn close_heads(b: &mut PlacedBoard, clearance: f64) -> (usize, Vec<String>) 
             y1: from.1,
             x2: to.0,
             y2: to.1,
-            width: 0.3,
+            width: 0.15,
             layer: 0,
             net: p.net,
         });
@@ -188,11 +191,16 @@ pub fn close_heads(b: &mut PlacedBoard, clearance: f64) -> (usize, Vec<String>) 
     // two track ends of one net facing each other across a hairline gap
     for i in 0..ends.len() {
         for j in (i + 1)..ends.len() {
-            let (n, x1, y1) = ends[i];
-            let (m, x2, y2) = ends[j];
+            let (n, x1, y1, l1) = ends[i];
+            let (m, x2, y2, l2) = ends[j];
             if n != m || n == 0 {
                 continue;
             }
+            // Bridge only on a layer both ends live on; a via reaches every layer.
+            if l1 != ANY && l2 != ANY && l1 != l2 {
+                continue;
+            }
+            let layer = if l1 == ANY { l2 } else { l1 };
             let d = ((x2 - x1).powi(2) + (y2 - y1).powi(2)).sqrt();
             if d == 0.0 || d > MAX_JOIN_MM {
                 continue;
@@ -203,14 +211,24 @@ pub fn close_heads(b: &mut PlacedBoard, clearance: f64) -> (usize, Vec<String>) 
             }) {
                 continue;
             }
+            // An existing same-net segment may already cover this gap; adding
+            // a bridge on top of it would just leave a second floating stub.
+            let mid = ((x1 + x2) / 2.0, (y1 + y2) / 2.0);
+            if b.tracks.iter().any(|u| {
+                u.net == n
+                    && u.layer == layer
+                    && seg_point(mid, (u.x1, u.y1), (u.x2, u.y2)) < u.width / 2.0 + 0.12
+            }) {
+                continue;
+            }
             if clear_of_others((x1, y1), (x2, y2), n, &fresh) {
                 fresh.push(Track {
                     x1,
                     y1,
                     x2,
                     y2,
-                    width: 0.3,
-                    layer: 0,
+                    width: 0.15,
+                    layer,
                     net: n,
                 });
             }
