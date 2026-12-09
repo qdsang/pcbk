@@ -193,7 +193,7 @@ pub fn stitch_vias(b: &mut PlacedBoard) -> usize {
     }
 
     for (net, x, y) in fresh {
-        b.vias.push(Via { x, y, size: 0.6, drill: 0.3, net });
+        b.vias.push(Via { x, y, size: b.board.via_size, drill: b.board.via_drill, net });
         added += 1;
     }
     added

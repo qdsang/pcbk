@@ -293,7 +293,7 @@ pub fn run(b: &PlacedBoard, rules: &Rules) -> DrcReport {
         if fp.reference.is_empty() {
             continue;
         }
-        let (tx, ty) = refs[fi];
+        let (tx, ty, _rot) = refs[fi];
         let strokes = crate::silk_font::strokes(&fp.reference, tx, ty, CAP);
         let mut reported = false;
         for other in &b.footprints {
@@ -325,6 +325,34 @@ pub fn run(b: &PlacedBoard, rules: &Rules) -> DrcReport {
                     reported = true;
                     break;
                 }
+            }
+        }
+    }
+
+    // Two designators on top of each other are unreadable even when neither
+    // touches copper. Report it instead of silently letting the anchor fall
+    // back to its first choice.
+    for i in 0..b.footprints.len() {
+        for j in (i + 1)..b.footprints.len() {
+            let (ax, ay, _) = refs[i];
+            let (bx, by, _) = refs[j];
+            if b.footprints[i].reference.is_empty() || b.footprints[j].reference.is_empty() {
+                continue;
+            }
+            let aw = crate::silk_font::width(&b.footprints[i].reference, CAP);
+            let bw = crate::silk_font::width(&b.footprints[j].reference, CAP);
+            if !(ax + aw < bx || bx + bw < ax || ay + CAP < by || by + CAP < ay) {
+                v.push(Violation {
+                    rule: "SILK_REF_OVERLAP",
+                    severity: Severity::Warn,
+                    where_: format!("{} / {}", b.footprints[i].reference, b.footprints[j].reference),
+                    measured: 0.0,
+                    required: 0.0,
+                    message: format!(
+                        "designators {} and {} overlap; no clear spot near the part",
+                        b.footprints[i].reference, b.footprints[j].reference
+                    ),
+                });
             }
         }
     }

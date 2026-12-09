@@ -16,6 +16,18 @@
 
 use crate::board::PlacedBoard;
 
+/// Padstack name the router and `import-ses` both key off: `Via[0-3]_600:300_um`.
+/// The numbers are the finished outer diameter and the drill, in micrometres.
+pub(crate) fn via_padstack(layers: u8, size: f64, drill: f64) -> String {
+    let outer = if layers >= 4 { "0-3" } else { "0-1" };
+    format!(
+        "Via[{}]_{}:{}_um",
+        outer,
+        (size * 1000.0).round() as i64,
+        (drill * 1000.0).round() as i64
+    )
+}
+
 fn u(v: f64) -> String {
     // micrometres, trailing zeros trimmed so the file stays readable
     let s = format!("{:.3}", v);
@@ -102,15 +114,25 @@ pub fn export(b: &PlacedBoard, name: &str) -> String {
         // board without one is four signal layers and a worse reference than
         // the two-layer version it replaces. FastRoute keeps the plane intact
         // as long as the layer is declared as one.
-        let gnd = b.nets.iter().find(|n| n == &"GND").cloned();
-        match gnd {
-            Some(n) => o.push_str(&format!(
-                "    (layer In1.Cu\n      (type plane)\n      (property\n        (index 1)\n        (net {})\n      )\n      (direction vertical)\n    )\n",
-                n
-            )),
-            None => o.push_str("    (layer In1.Cu\n      (type signal)\n      (property\n        (index 1)\n      )\n      (direction vertical)\n    )\n"),
+        // Which net owns which inner layer comes from `plane In1 <net>` /
+        // `plane In2 <net>`; a four-layer board with no declaration keeps the
+        // usual split (In1 GND, In2 signal).
+        for (layer, rot) in [(1u8, "vertical"), (2u8, "horizontal")] {
+            let name = if layer == 1 { "In1.Cu" } else { "In2.Cu" };
+            match b.plane_net(layer) {
+                Some(idx) => {
+                    let net = b.nets.get(idx).cloned().unwrap_or_default();
+                    o.push_str(&format!(
+                        "    (layer {}\n      (type plane)\n      (property\n        (index {})\n        (net {})\n      )\n      (direction {})\n    )\n",
+                        name, layer, net, rot
+                    ))
+                }
+                None => o.push_str(&format!(
+                    "    (layer {}\n      (type signal)\n      (property\n        (index {})\n      )\n      (direction {})\n    )\n",
+                    name, layer, rot
+                )),
+            }
         }
-        o.push_str("    (layer In2.Cu\n      (type signal)\n      (property\n        (index 2)\n      )\n      (direction horizontal)\n    )\n");
     }
     // The back layer is a plane, not a routing layer. Declared as `signal` the
     // router happily runs tracks across it, those tracks cut the ground pour
@@ -132,10 +154,8 @@ pub fn export(b: &PlacedBoard, name: &str) -> String {
         o.push_str(&format!("  {} {}", x_of(x), y_of(y)));
     }
     o.push_str(")\n    )\n");
-    o.push_str(&format!(
-        "    (via \"{}\")\n",
-        if four { "Via[0-3]_600:300_um" } else { "Via[0-1]_600:300_um" }
-    ));
+    let via_name = via_padstack(b.board.layers, b.board.via_size, b.board.via_drill);
+    o.push_str(&format!("    (via \"{}\")\n", via_name));
     o.push_str(&format!(
         "    (rule\n      (width {})\n      (clearance {})\n    )\n",
         u(150.0),
@@ -297,10 +317,16 @@ pub fn export(b: &PlacedBoard, name: &str) -> String {
             o.push_str(&format!("    (padstack {}\n{}      (attach off)\n    )\n", nm, shapes));
         }
     }
-    if four {
-        o.push_str("    (padstack \"Via[0-3]_600:300_um\"\n      (shape (circle F.Cu 600))\n      (shape (circle In1.Cu 600))\n      (shape (circle In2.Cu 600))\n      (shape (circle B.Cu 600))\n      (attach off)\n    )\n");
-    } else {
-        o.push_str("    (padstack \"Via[0-1]_600:300_um\"\n      (shape (circle F.Cu 600))\n      (shape (circle B.Cu 600))\n      (attach off)\n    )\n");
+    {
+        let name = via_padstack(b.board.layers, b.board.via_size, b.board.via_drill);
+        let d = (b.board.via_size * 1000.0).round() as i64;
+        let mut shapes = String::new();
+        for l in ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"] {
+            if four || l == "F.Cu" || l == "B.Cu" {
+                shapes.push_str(&format!("      (shape (circle {} {}))\n", l, d));
+            }
+        }
+        o.push_str(&format!("    (padstack {}\n{}      (attach off)\n    )\n", name, shapes));
     }
     o.push_str("  )\n");
 

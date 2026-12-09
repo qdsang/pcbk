@@ -608,14 +608,14 @@ fn pour_finds_sealed_copper_and_removes_it() {
         pads.push(pad(20.0 + dx, 20.0 + dy, 1));
     }
     let board = PlacedBoard {
-        board: BoardSpec { width: 40.0, height: 30.0, thickness: 1.6, corner_r: 0.0, layers: 2 },
+        board: BoardSpec { width: 40.0, height: 30.0, thickness: 1.6, corner_r: 0.0, ..Default::default() },
         tracks: Vec::new(),
         vias: Vec::new(),
         nets: vec![String::new(), "SIG".into(), "GND".into()],
         holes: Vec::new(),
         copper_top: Vec::new(),
         copper_bottom: Vec::new(),
-        copper_inner: Vec::new(),
+        copper_inner: vec![Vec::new(), Vec::new()],
         footprints: vec![
             PlacedFp {
                 reference: "R1".into(),
@@ -848,7 +848,7 @@ fn a_net_with_no_copper_between_its_pads_reads_as_open() {
         pads: vec![AbsPad { number: "1".into(), x, y: 10.0, w: 1.0, h: 1.0, shape: PadShape::Rect, drill: None, net: 1 }],
     };
     let mut b = PlacedBoard {
-        board: BoardSpec { width: 40.0, height: 20.0, thickness: 1.6, corner_r: 0.0, layers: 2 },
+        board: BoardSpec { width: 40.0, height: 20.0, thickness: 1.6, corner_r: 0.0, ..Default::default() },
         pour: None,
         tracks: Vec::new(),
         vias: Vec::new(),
@@ -856,7 +856,7 @@ fn a_net_with_no_copper_between_its_pads_reads_as_open() {
         holes: Vec::new(),
         copper_top: Vec::new(),
         copper_bottom: Vec::new(),
-        copper_inner: Vec::new(),
+        copper_inner: vec![Vec::new(), Vec::new()],
         footprints: vec![fp("R1", 8.0), fp("R2", 24.0)],
     };
     let open = crate::connect::check(&b);
@@ -940,7 +940,7 @@ fn a_pad_with_no_lane_out_is_reported_walled_in() {
     // 0.6 mm to its right: no side is open. Its neighbour, at 1.6, can still
     // route right — being next to a walled pad is not the same as being one.
     let mut b = PlacedBoard {
-        board: BoardSpec { width: 6.0, height: 6.0, thickness: 1.6, corner_r: 0.0, layers: 2 },
+        board: BoardSpec { width: 6.0, height: 6.0, thickness: 1.6, corner_r: 0.0, ..Default::default() },
         pour: None,
         tracks: Vec::new(),
         vias: Vec::new(),
@@ -948,7 +948,7 @@ fn a_pad_with_no_lane_out_is_reported_walled_in() {
         holes: Vec::new(),
         copper_top: Vec::new(),
         copper_bottom: Vec::new(),
-        copper_inner: Vec::new(),
+        copper_inner: vec![Vec::new(), Vec::new()],
         footprints: vec![fp("R1", 1.0), fp("R2", 1.0)],
     };
     let tight = crate::routability::run(&b, 0.9, 0.15, 0.2);

@@ -156,11 +156,11 @@ pub fn thermal_spokes(pad: &crate::board::AbsPad, p: &Pour) -> Vec<(f64, f64, f6
 }
 
 /// Pads that sit on the poured net — these are the ones that get spokes.
-pub fn poured_pads<'a>(b: &'a PlacedBoard, p: &Pour) -> Vec<&'a crate::board::AbsPad> {
+pub fn poured_pads<'a>(b: &'a PlacedBoard, _p: &Pour, target: usize) -> Vec<&'a crate::board::AbsPad> {
     let mut out = Vec::new();
     for fp in &b.footprints {
         for pad in &fp.pads {
-            if pad.net == p.net_index {
+            if pad.net == target {
                 out.push(pad);
             }
         }
@@ -213,7 +213,7 @@ pub fn islands(b: &PlacedBoard, p: &Pour) -> Vec<(f64, f64, f64, f64)> {
 
     // seeds: the pads that own the pour, plus their spokes
     let mut stack: Vec<(usize, usize)> = Vec::new();
-    for pad in poured_pads(b, p) {
+    for pad in poured_pads(b, p, p.net_index) {
         for (x0, y0, x1, y1) in thermal_spokes(pad, p) {
             let i0 = ((x0 / CELL).floor().max(0.0)) as usize;
             let i1 = ((x1 / CELL).ceil() as usize).min(nx - 1);

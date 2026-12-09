@@ -76,8 +76,10 @@ pub fn to_svg_layer(b: &PlacedBoard, scale: f64, layer: Option<u8>) -> String {
     // computed on demand instead of coming from the cached front/back fill.
     if let Some(cu) = layer {
         if cu == 1 || cu == 2 {
-            let rings = if !b.copper_inner.is_empty() {
-                b.copper_inner.clone()
+            let idx = (cu - 1) as usize;
+            let cached = b.copper_inner.get(idx).cloned().unwrap_or_default();
+            let rings = if !cached.is_empty() {
+                cached
             } else {
                 b.pour.as_ref().map(|p| crate::fill::fill(b, p, cu)).unwrap_or_default()
             };
@@ -231,7 +233,7 @@ pub fn to_svg_layer(b: &PlacedBoard, scale: f64, layer: Option<u8>) -> String {
     const CAP: f64 = 1.3;
     let refs = crate::gerber::reference_positions(b, CAP);
     for (i, fp) in b.footprints.iter().enumerate() {
-        let (tx, ty) = refs[i];
+        let (tx, ty, _rot) = refs[i];
         let tw = crate::silk_font::width(&fp.reference, CAP);
         s.push_str(&format!(
             "<text x=\"{}\" y=\"{}\" font-family=\"monospace\" font-size=\"1.6\" fill=\"#e6edf3\" text-anchor=\"middle\">{}</text>\n",

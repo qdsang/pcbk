@@ -119,13 +119,32 @@ pub struct PlacedBoard {
     /// a board straight out of `build`, which has an outline but no fill yet.
     pub copper_top: Vec<Vec<(f64, f64)>>,
     pub copper_bottom: Vec<Vec<(f64, f64)>>,
-    /// Inner-layer copper (the ground plane on a four-layer board). Kept apart
-    /// from the outer two because a renderer that mixed them would show the
-    /// plane on a side where it does not exist.
-    pub copper_inner: Vec<Vec<(f64, f64)>>,
+    /// Inner-layer copper, one entry per inner layer (`[In1, In2]`). Kept apart
+    /// from the outer two — and from each other — because a renderer that mixed
+    /// them would show a plane on a layer where it does not exist.
+    pub copper_inner: Vec<Vec<Vec<(f64, f64)>>>,
 }
 
 impl PlacedBoard {
+    /// The net a four-layer board pours on an inner layer, if any. `layer` is
+    /// 1 for In1 and 2 for In2. Defaults to GND on In1 when the netlist says
+    /// nothing, which is the usual split.
+    pub fn plane_net(&self, layer: u8) -> Option<usize> {
+        let named = self
+            .board
+            .planes
+            .iter()
+            .find(|(l, _)| *l == layer)
+            .map(|(_, n)| self.nets.iter().position(|x| x == n).unwrap_or(0));
+        if let Some(i) = named {
+            return Some(i);
+        }
+        if layer == 1 && self.board.layers >= 4 {
+            return self.nets.iter().position(|n| n == "GND");
+        }
+        None
+    }
+
     pub fn net_index(&self, name: &str) -> usize {
         self.nets.iter().position(|n| n == name).unwrap_or(0)
     }
@@ -206,7 +225,7 @@ pub fn from_netlist(nl: &Netlist) -> PlacedBoard {
         tracks: Vec::new(), vias: Vec::new(), holes: nl.holes.clone(),
         copper_top: Vec::new(),
         copper_bottom: Vec::new(),
-        copper_inner: Vec::new(),
+        copper_inner: vec![Vec::new(), Vec::new()],
     }
 }
 
@@ -298,7 +317,7 @@ pub fn to_kicad_pcb_with(b: &PlacedBoard, mask_clearance: f64) -> String {
         // checked — the old code computed its own position and disagreed with
         // the checker by about a quarter of a millimetre, which is the whole
         // difference between "clean" and "assembly may misread it".
-        let (tx, ty) = refs[fi];
+        let (tx, ty, _rot) = refs[fi];
         let tw = crate::silk_font::width(&fp.reference, 1.0);
         let (bbox_x0, bbox_y0, bbox_x1, bbox_y1) = fp.pad_bbox();
         let ref_y = ty + 0.5 - fp.y;
@@ -389,7 +408,8 @@ pub fn to_kicad_pcb_with(b: &PlacedBoard, mask_clearance: f64) -> String {
         // copper was never declared, so the second layer was bare and every
         // island the signal tracks cut out of the top had nowhere to go. Two
         // sides means two zones, each with its own stored copper.
-        for (cu, enabled) in [(0u8, pour.top), (3u8, pour.bottom), (1u8, b.board.layers >= 4)] {
+        let in2_plane = b.board.layers >= 4 && b.plane_net(2).is_some();
+        for (cu, enabled) in [(0u8, pour.top), (3u8, pour.bottom), (1u8, b.board.layers >= 4), (2u8, in2_plane)] {
             if !enabled {
                 continue;
             }
@@ -397,10 +417,14 @@ pub fn to_kicad_pcb_with(b: &PlacedBoard, mask_clearance: f64) -> String {
                 break;
             }
             let layer = crate::board::layer_name(cu);
+            // Each zone carries the net its layer actually pours: In1 is GND by
+            // default, In2 only when the netlist asked for a plane there.
+            let target = b.plane_net(cu).unwrap_or(pour.net_index);
+            let net_name = b.nets.get(target).cloned().unwrap_or_else(|| pour.net.clone());
             o.push_str(&format!(
                 "  (zone\n    (net {}) (net_name \"{}\")\n    (layer \"{}\")\n    (hatch edge 0.5)\n    (connect_pads (clearance {}))\n    (min_thickness 0.25)\n    (filled_areas_thickness no)\n    (fill yes (thermal_gap {}) (thermal_bridge_width {}))\n    (polygon\n      (pts\n",
-                pour.net_index,
-                pour.net,
+                target,
+                net_name,
                 layer,
                 fmt_num(pour.clearance),
                 fmt_num(pour.thermal_gap),
@@ -664,10 +688,24 @@ pub fn parse_board(src: &str) -> Result<PlacedBoard, String> {
     }
 
     let pour = parse_zone(&root, &nets);
+    // Inner planes are declared as zones too, so a routed board read back from
+    // disk still knows In2 carries 3V3 instead of silently reverting to signal.
+    let mut planes: Vec<(u8, String)> = Vec::new();
+    for z in root.children("zone") {
+        let layer = match z.child("layer").and_then(|l| l.arg_str(1)) {
+            Some("In1.Cu") => 1u8,
+            Some("In2.Cu") => 2u8,
+            _ => continue,
+        };
+        if let Some(n) = z.child("net_name").and_then(|n| n.arg_str(1)) {
+            planes.retain(|(l, _)| *l != layer);
+            planes.push((layer, n.to_string()));
+        }
+    }
     // Whatever the pour filled with, both layers, so `svg` can show the plane
     // without recomputing it and disagreeing with the file on disk.
-    let (mut copper_top, mut copper_bottom, mut copper_inner) =
-        (Vec::new(), Vec::new(), Vec::new());
+    let (mut copper_top, mut copper_bottom) = (Vec::new(), Vec::new());
+    let mut copper_inner: Vec<Vec<Vec<(f64, f64)>>> = vec![Vec::new(), Vec::new()];
     for z in root.children("zone") {
         for fp in z.children("filled_polygon") {
             let name = fp.child("layer").and_then(|l| l.arg_str(1)).unwrap_or("F.Cu");
@@ -680,7 +718,8 @@ pub fn parse_board(src: &str) -> Result<PlacedBoard, String> {
             if ring.len() >= 3 {
                 match name {
                     "B.Cu" => copper_bottom.push(ring),
-                    "In1.Cu" | "In2.Cu" => copper_inner.push(ring),
+                    "In1.Cu" => copper_inner[0].push(ring),
+                    "In2.Cu" => copper_inner[1].push(ring),
                     _ => copper_top.push(ring),
                 }
             }
@@ -748,6 +787,8 @@ pub fn parse_board(src: &str) -> Result<PlacedBoard, String> {
             thickness,
             corner_r,
             layers: if layers > 0 { 4 } else { 2 },
+            planes,
+            ..Default::default()
         },
         pour,
         nets,

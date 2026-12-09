@@ -27,11 +27,21 @@ pub struct BoardSpec {
     pub corner_r: f64,
     /// Copper layers: 2 or 4. Four layers route on the inner pair as well.
     pub layers: u8,
+    /// Finished via outer diameter / drill, mm. Boards that need a smaller
+    /// annulus (0.45/0.25 on a 0.4 mm-pitch QFN) say so in the netlist.
+    pub via_size: f64,
+    pub via_drill: f64,
+    /// Inner planes: `(layer, net)` with layer 1 = In1, 2 = In2. Empty means
+    /// the default four-layer split: In1 pours GND, In2 routes signals.
+    pub planes: Vec<(u8, String)>,
 }
 
 impl Default for BoardSpec {
     fn default() -> Self {
-        BoardSpec { width: 80.0, height: 60.0, thickness: 1.6, corner_r: 0.0, layers: 2 }
+        BoardSpec {
+            width: 80.0, height: 60.0, thickness: 1.6, corner_r: 0.0, layers: 2,
+            via_size: 0.6, via_drill: 0.3, planes: Vec::new(),
+        }
     }
 }
 
@@ -228,6 +238,39 @@ pub fn parse_netlist(src: &str) -> Result<Netlist, String> {
                     return Err(err(&format!("stackup must be 2 or 4, got {n}")));
                 }
                 board.layers = n;
+            }
+            // `via 0.45 0.25` — the annulus the router is allowed to drill.
+            "via" => {
+                let size: f64 = toks.get(1).ok_or_else(|| err("via needs `<size> <drill>`"))?
+                    .parse().map_err(|_| err("bad via size"))?;
+                let drill: f64 = toks.get(2).ok_or_else(|| err("via needs `<size> <drill>`"))?
+                    .parse().map_err(|_| err("bad via drill"))?;
+                if !(0.2..=3.0).contains(&size) || !(0.1..=2.0).contains(&drill) {
+                    return Err(err(&format!("via {} / {} mm out of range", size, drill)));
+                }
+                // A drill that big leaves no ring: the fab needs an annulus of
+                // at least 0.1 mm all round.
+                if size - drill < 0.2 {
+                    return Err(err(&format!(
+                        "via {} mm with {} mm drill leaves no annulus (need >= 0.2 mm)",
+                        size, drill
+                    )));
+                }
+                board.via_size = size;
+                board.via_drill = drill;
+            }
+            // `plane In1 GND` / `plane 2 3V3` — a full copper layer carrying one
+            // net. Only meaningful on a four-layer stack.
+            "plane" => {
+                let which = toks.get(1).ok_or_else(|| err("plane needs `<In1|In2> <net>`"))?;
+                let layer = match which.trim_start_matches("In") {
+                    "1" | "In1" => 1u8,
+                    "2" | "In2" => 2u8,
+                    other => return Err(err(&format!("plane layer must be In1 or In2, got {other}"))),
+                };
+                let net = toks.get(2).ok_or_else(|| err("plane needs a net name"))?.to_string();
+                board.planes.retain(|(l, _)| *l != layer);
+                board.planes.push((layer, net));
             }
             "pour" => {
                 if toks.len() < 2 {

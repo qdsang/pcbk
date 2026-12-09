@@ -405,7 +405,11 @@ pub fn gnd_vias(b: &mut PlacedBoard) -> usize {
         // That is exactly what showed up as `clearance` and `shorting` in DRC.
         let mut picked = 0;
         for &(x, y, d) in &cands {
-            let (size, need) = if d >= 0.85 { (0.6, 0.85) } else { (0.35, 0.70) };
+            // The board's own annulus first; a 0.35 mm hole only when the
+            // geometry does not allow the standard one.
+            let std_size = b.board.via_size;
+            let std_need = std_size / 2.0 + 0.55;
+            let (size, need) = if d >= std_need { (std_size, std_need) } else { (0.35, 0.70) };
             if d < need {
                 continue;
             }
@@ -456,7 +460,11 @@ pub fn gnd_vias(b: &mut PlacedBoard) -> usize {
             y += 0.3;
         }
         if let Some((x, y, d)) = best {
-            let (size, need) = if d >= 0.85 { (0.6, 0.85) } else { (0.35, 0.70) };
+            // The board's own annulus first; a 0.35 mm hole only when the
+            // geometry does not allow the standard one.
+            let std_size = b.board.via_size;
+            let std_need = std_size / 2.0 + 0.55;
+            let (size, need) = if d >= std_need { (std_size, std_need) } else { (0.35, 0.70) };
             if d >= need && !added.iter().any(|&(ax, ay, _)| ((x - ax).powi(2) + (y - ay).powi(2)).sqrt() < 1.0) {
                 added.push((x, y, size));
             }
@@ -464,7 +472,7 @@ pub fn gnd_vias(b: &mut PlacedBoard) -> usize {
     }
 
     for &(x, y, size) in &added {
-        let drill = if size > 0.5 { 0.3 } else { 0.2 };
+        let drill = if (size - b.board.via_size).abs() < 1e-9 { b.board.via_drill } else { 0.2 };
         b.vias.push(crate::board::Via { x, y, size, drill, net: pour.net_index });
     }
     added.len()

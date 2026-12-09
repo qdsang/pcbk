@@ -108,6 +108,11 @@ pub fn fill(b: &PlacedBoard, p: &Pour, layer: u8) -> Vec<Vec<(f64, f64)>> {
     if poly.len() < 3 {
         return Vec::new();
     }
+    // A declared inner plane carries its own net; the outer pours carry the
+    // netlist's `pour` net. Everything below (clearance, thermal spokes, seeds)
+    // has to agree with that choice or the plane comes out carved by the wrong
+    // owner's keep-outs.
+    let target = b.plane_net(layer).unwrap_or(p.net_index);
     let (w, h) = (b.board.width, b.board.height);
     let nx = (w / CELL).ceil() as usize;
     let ny = (h / CELL).ceil() as usize;
@@ -126,7 +131,7 @@ pub fn fill(b: &PlacedBoard, p: &Pour, layer: u8) -> Vec<Vec<(f64, f64)>> {
                 continue;
             }
             let (hw, hh) = (pad.w / 2.0, pad.h / 2.0);
-            if pad.net == p.net_index {
+            if pad.net == target {
                 // Solid connection. A thermal relief needs four spokes, and a
                 // 0.5 mm pitch connector shell or a SOIC corner pad has no room
                 // for them: the fill ends up isolated from the pad and the net
@@ -144,14 +149,14 @@ pub fn fill(b: &PlacedBoard, p: &Pour, layer: u8) -> Vec<Vec<(f64, f64)>> {
     // the plane and needs no gap
     let mut segs: Vec<(f64, f64, f64, f64, f64)> = Vec::new();
     for t in &b.tracks {
-        if t.layer != layer || t.net == p.net_index {
+        if t.layer != layer || t.net == target {
             continue;
         }
         segs.push((t.x1, t.y1, t.x2, t.y2, t.width / 2.0 + p.clearance + MARGIN));
     }
     let mut dots: Vec<(f64, f64, f64)> = Vec::new();
     for v in &b.vias {
-        if v.net == p.net_index {
+        if v.net == target {
             continue;
         }
         dots.push((v.x, v.y, v.size / 2.0 + p.clearance + MARGIN));
@@ -189,13 +194,13 @@ pub fn fill(b: &PlacedBoard, p: &Pour, layer: u8) -> Vec<Vec<(f64, f64)>> {
     // old version stamped them blind, and a spoke that ran into a neighbouring
     // net's track put copper inside its clearance. Every cell is now checked
     // against foreign copper only.
-    for pad in crate::zone::poured_pads(b, p) {
+    for pad in crate::zone::poured_pads(b, p, target) {
         for (x0, y0, x1, y1) in crate::zone::thermal_spokes(pad, p) {
             stamp(&mut grid, nx, ny, x0, y0, x1, y1, &blocker);
         }
     }
 
-    let seeds = seed_cells(b, p, nx, ny, layer);
+    let seeds = seed_cells(b, p, target, nx, ny, layer);
     prune(&mut grid, nx, ny, &seeds);
 
     // Sealed voids. A pad in the middle of the plane is enclosed by its own
@@ -469,9 +474,9 @@ pub fn contours(grid: &[u8], nx: usize, ny: usize) -> Vec<Vec<(f64, f64)>> {
 }
 
 /// Grid cells that belong to the poured net's pads, used as flood seeds.
-fn seed_cells(b: &PlacedBoard, p: &Pour, nx: usize, ny: usize, layer: u8) -> Vec<usize> {
+fn seed_cells(b: &PlacedBoard, p: &Pour, target: usize, nx: usize, ny: usize, layer: u8) -> Vec<usize> {
     let mut out = Vec::new();
-    for pad in crate::zone::poured_pads(b, p) {
+    for pad in crate::zone::poured_pads(b, p, target) {
         for (x0, y0, x1, y1) in crate::zone::thermal_spokes(pad, p) {
             let i0 = (x0 / CELL).floor().max(0.0) as usize;
             let i1 = ((x1 / CELL).ceil() as usize).min(nx.saturating_sub(1));
@@ -489,7 +494,7 @@ fn seed_cells(b: &PlacedBoard, p: &Pour, nx: usize, ny: usize, layer: u8) -> Vec
     // copper that reaches it. Without them the flood never starts and the
     // plane comes out empty.
     if layer == 1 || layer == 2 {
-        for v in b.vias.iter().filter(|v| v.net == p.net_index) {
+        for v in b.vias.iter().filter(|v| v.net == target) {
             let i0 = ((v.x - 0.5) / CELL).floor().max(0.0) as usize;
             let i1 = (((v.x + 0.5) / CELL).ceil() as usize).min(nx.saturating_sub(1));
             let j0 = ((v.y - 0.5) / CELL).floor().max(0.0) as usize;
@@ -505,6 +510,11 @@ fn seed_cells(b: &PlacedBoard, p: &Pour, nx: usize, ny: usize, layer: u8) -> Vec
 }
 
 /// Keep only copper reachable from a seed, walking 4-connected.
+/// Copper that no seed reaches is an island. KiCad drops them all; a plane
+/// with a 20 mm² hole under a module is worse than one floating patch, and a
+/// fabricator sees the hole. Islands at or above `MIN_ISLAND` (mm²) are kept.
+const MIN_ISLAND: f64 = 25.0;
+
 fn prune(grid: &mut [u8], nx: usize, ny: usize, seeds: &[usize]) {
     let mut seen = vec![false; nx * ny];
     let mut stack: Vec<usize> = Vec::new();
@@ -528,9 +538,44 @@ fn prune(grid: &mut [u8], nx: usize, ny: usize, seeds: &[usize]) {
             }
         }
     }
+    // Second pass over what the seeds did not reach: label each island and
+    // keep the ones big enough to be worth copper.
+    let mut island = vec![0u32; nx * ny];
+    let mut next = 0u32;
+    let mut areas: Vec<usize> = vec![0];
+    let min_cells = (MIN_ISLAND / (CELL * CELL)).round() as usize;
+    for k in 0..nx * ny {
+        if grid[k] == 0 || seen[k] || island[k] != 0 {
+            continue;
+        }
+        next += 1;
+        island[k] = next;
+        let mut count = 0usize;
+        stack.clear();
+        stack.push(k);
+        while let Some(c) = stack.pop() {
+            count += 1;
+            let (i, j) = (c % nx, c / nx);
+            for (di, dj) in [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)] {
+                let (a, b) = (i as i32 + di, j as i32 + dj);
+                if a < 0 || b < 0 || a >= nx as i32 || b >= ny as i32 {
+                    continue;
+                }
+                let kk = b as usize * nx + a as usize;
+                if grid[kk] != 0 && !seen[kk] && island[kk] == 0 {
+                    island[kk] = next;
+                    stack.push(kk);
+                }
+            }
+        }
+        areas.push(count);
+    }
     for k in 0..nx * ny {
         if grid[k] != 0 && !seen[k] {
-            grid[k] = 0;
+            let id = island[k] as usize;
+            if id != 0 && areas.get(id).copied().unwrap_or(0) < min_cells {
+                grid[k] = 0;
+            }
         }
     }
 }

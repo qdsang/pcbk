@@ -205,7 +205,8 @@ fn pour_on(pcb: &PlacedBoard, layer: Layer) -> bool {
         (Some(p), Layer::BCu) => p.bottom,
         // A four-layer board's inner 1 is the ground plane. Inner 2 stays
         // signal so the router has somewhere to cross the board.
-        (Some(_), Layer::In1Cu) => pcb.board.layers >= 4,
+        (Some(_), Layer::In1Cu) => pcb.board.layers >= 4 && pcb.plane_net(1).is_some(),
+        (Some(_), Layer::In2Cu) => pcb.board.layers >= 4 && pcb.plane_net(2).is_some(),
         _ => false,
     }
 }
@@ -482,7 +483,7 @@ pub fn render_with(pcb: &PlacedBoard, layer: Layer, opts: &Opts) -> String {
         const CAP: f64 = 1.0;
         let refs = reference_positions(pcb, CAP);
         for (fi, fp) in pcb.footprints.iter().enumerate() {
-            let (tx, ty) = refs[fi];
+            let (tx, ty, _rot) = refs[fi];
             for (a, b) in crate::silk_font::strokes(&fp.reference, tx, ty, CAP) {
                 s.push_str(&format!(
                     "X{}Y{}D02*\nX{}Y{}D01*\n",
@@ -608,14 +609,14 @@ pub(crate) fn reference_anchor(
 /// avoid each other, not just the copper: `reference_anchor` on its own only
 /// clears pads, so two 0402s side by side used to stack "C8" and "C9" on top of
 /// one another — legible in the file, unreadable on the board.
-pub(crate) fn reference_positions(b: &crate::board::PlacedBoard, cap: f64) -> Vec<(f64, f64)> {
+pub(crate) fn reference_positions(b: &crate::board::PlacedBoard, cap: f64) -> Vec<(f64, f64, f64)> {
     let mut taken: Vec<(f64, f64, f64, f64)> = Vec::new();
     let mut out = Vec::with_capacity(b.footprints.len());
     for fp in &b.footprints {
         let (tx, ty) = anchor_with(fp, &b.footprints, cap, &b.board, &taken);
         let tw = crate::silk_font::width(&fp.reference, cap);
         taken.push((tx, ty, tx + tw, ty + cap));
-        out.push((tx, ty));
+        out.push((tx, ty, 0.0));
     }
     out
 }
