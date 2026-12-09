@@ -348,3 +348,122 @@ pub fn check(b: &PlacedBoard) -> Report {
     let orphan = tracks.iter().filter(|t| t.net == 0).count();
     Report { checked, groups: all_groups, unrouted, dangling, orphan }
 }
+
+/// Copper that no pad and no via of its own net sits on: the pour reached the
+/// area but nothing electrical anchors it. A fabricator will not reject them,
+/// an EMC reviewer will ask about them, so they are reported instead of hidden.
+pub struct Islet {
+    pub layer: u8,
+    pub area: f64,
+    pub x: f64,
+    pub y: f64,
+}
+
+pub struct IslandReport {
+    pub per_layer: Vec<(u8, usize, f64)>, // layer, pieces, total area
+    pub floating: Vec<Islet>,
+}
+
+const GRID: f64 = 0.25;
+
+pub fn islands(b: &crate::board::PlacedBoard) -> IslandReport {
+    let mut per_layer = Vec::new();
+    let mut floating = Vec::new();
+    let nx = (b.board.width / GRID).ceil() as usize;
+    let ny = (b.board.height / GRID).ceil() as usize;
+    let layers: [(u8, &Vec<Vec<(f64, f64)>>); 4] = [
+        (0, &b.copper_top),
+        (3, &b.copper_bottom),
+        (1, &b.copper_inner[0]),
+        (2, &b.copper_inner[1]),
+    ];
+    for (layer, rings) in layers {
+        if rings.is_empty() {
+            continue;
+        }
+        let net = b
+            .plane_net(layer)
+            .or_else(|| b.pour.as_ref().map(|p| p.net_index))
+            .unwrap_or(0);
+        let mut grid = vec![false; nx * ny];
+        for j in 0..ny {
+            let y = (j as f64 + 0.5) * GRID;
+            for i in 0..nx {
+                let x = (i as f64 + 0.5) * GRID;
+                grid[j * nx + i] = crate::stitch::in_rings(rings, x, y);
+            }
+        }
+        let mut seen = vec![false; nx * ny];
+        let mut label = vec![0usize; nx * ny];
+        let mut pieces = 0usize;
+        let mut total = 0.0;
+        for k in 0..nx * ny {
+            if !grid[k] || seen[k] {
+                continue;
+            }
+            pieces += 1;
+            let id = pieces;
+            let mut stack = vec![k];
+            seen[k] = true;
+            label[k] = id;
+            let mut cells = 0usize;
+            let (mut sx, mut sy) = (0.0, 0.0);
+            while let Some(c) = stack.pop() {
+                cells += 1;
+                let (i, j) = (c % nx, c / nx);
+                sx += (i as f64 + 0.5) * GRID;
+                sy += (j as f64 + 0.5) * GRID;
+                for (di, dj) in [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)] {
+                    let (a, b0) = (i as i32 + di, j as i32 + dj);
+                    if a < 0 || b0 < 0 || a >= nx as i32 || b0 >= ny as i32 {
+                        continue;
+                    }
+                    let kk = b0 as usize * nx + a as usize;
+                    if grid[kk] && !seen[kk] {
+                        seen[kk] = true;
+                        label[kk] = id;
+                        stack.push(kk);
+                    }
+                }
+            }
+            let area = cells as f64 * GRID * GRID;
+            total += area;
+            // Anchored when a same-net pad or via lands inside the piece.
+            let (cx, cy) = (sx / cells as f64, sy / cells as f64);
+            let mut anchored = false;
+            for fp in &b.footprints {
+                for p in &fp.pads {
+                    if p.net != net {
+                        continue;
+                    }
+                    if layer == 0 || p.drill.is_some() {
+                        let i = (p.x / GRID).floor() as isize;
+                        let j = (p.y / GRID).floor() as isize;
+                        if i >= 0 && j >= 0 && (i as usize) < nx && (j as usize) < ny {
+                            if label[j as usize * nx + i as usize] == id {
+                                anchored = true;
+                            }
+                        }
+                    }
+                }
+            }
+            for v in &b.vias {
+                if v.net != net {
+                    continue;
+                }
+                let i = (v.x / GRID).floor() as isize;
+                let j = (v.y / GRID).floor() as isize;
+                if i >= 0 && j >= 0 && (i as usize) < nx && (j as usize) < ny {
+                    if label[j as usize * nx + i as usize] == id {
+                        anchored = true;
+                    }
+                }
+            }
+            if !anchored && area >= 1.0 {
+                floating.push(Islet { layer, area, x: cx, y: cy });
+            }
+        }
+        per_layer.push((layer, pieces, total));
+    }
+    IslandReport { per_layer, floating }
+}

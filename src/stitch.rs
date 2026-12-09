@@ -242,7 +242,7 @@ pub fn close_heads(b: &mut PlacedBoard, clearance: f64) -> (usize, Vec<String>) 
 
 /// Is the point inside the union of these rings, counting overlaps twice
 /// (even-odd)?
-fn in_rings(rings: &[Vec<(f64, f64)>], x: f64, y: f64) -> bool {
+pub(crate) fn in_rings(rings: &[Vec<(f64, f64)>], x: f64, y: f64) -> bool {
     let mut c = false;
     for r in rings {
         let mut hit = false;
@@ -478,3 +478,151 @@ pub fn gnd_vias(b: &mut PlacedBoard) -> usize {
     added.len()
 }
 
+/// Give every floating copper piece a hole down to the other side.
+///
+/// `gnd_vias` only stitches pieces it can reach from a seed; the pour keeps
+/// islands at or above the area threshold whether or not anything anchors them.
+/// A piece with no pad and no via is legal copper that carries nothing, and an
+/// EMC review will ask about it, so it gets one hole at the roomiest point that
+/// also lands on copper on the opposite layer.
+/// Recompute the stored copper for every layer. `islands` and the rescue step
+/// both read the cached polygons, and a board that was just filled has them
+/// only on disk.
+pub fn refresh_copper(b: &mut PlacedBoard) {
+    if let Some(p) = b.pour.clone() {
+        b.copper_top = crate::fill::fill(b, &p, 0);
+        b.copper_bottom = crate::fill::fill(b, &p, 3);
+        if b.board.layers >= 4 {
+            b.copper_inner[0] = crate::fill::fill(b, &p, 1);
+            if b.plane_net(2).is_some() {
+                b.copper_inner[1] = crate::fill::fill(b, &p, 2);
+            }
+        }
+    }
+}
+
+pub fn rescue_floating(b: &mut PlacedBoard) -> usize {
+    let Some(pour) = b.pour.clone() else { return 0 };
+    let report = crate::connect::islands(b);
+    if report.floating.is_empty() {
+        return 0;
+    }
+    let mut added = 0usize;
+    let size = b.board.via_size;
+    for islet in &report.floating {
+        let (rings, opp) = match islet.layer {
+            0 => (b.copper_top.clone(), b.copper_bottom.clone()),
+            3 => (b.copper_bottom.clone(), b.copper_top.clone()),
+            1 => (b.copper_inner[0].clone(), b.copper_inner[1].clone()),
+            _ => (b.copper_inner[1].clone(), b.copper_inner[0].clone()),
+        };
+        if rings.is_empty() || opp.is_empty() {
+            continue;
+        }
+        let net = b.plane_net(islet.layer).unwrap_or(pour.net_index);
+        // Walk the piece itself, not its bounding box: a box drawn around an
+        // L-shaped island covers the neighbour across the clearance, and a hole
+        // placed there stitches the wrong piece.
+        let g = 0.25;
+        let cm = (islet.x, islet.y);
+        let mut cells: Vec<(usize, usize)> = Vec::new();
+        let mut seen: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
+        let mut queue: Vec<(usize, usize)> = Vec::new();
+        let mut start_cell = None;
+        for r in 0..12 {
+            for dy in -(r as i32)..=(r as i32) {
+                for dx in -(r as i32)..=(r as i32) {
+                    let x = cm.0 + dx as f64 * g;
+                    let y = cm.1 + dy as f64 * g;
+                    if in_rings(&rings, x, y) {
+                        start_cell = Some(((x / g).floor() as usize, (y / g).floor() as usize));
+                    }
+                }
+                if start_cell.is_some() {
+                    break;
+                }
+            }
+            if start_cell.is_some() {
+                break;
+            }
+        }
+        if let Some(c0) = start_cell {
+            queue.push(c0);
+            seen.insert(c0);
+            let (nx, ny) = (
+                (b.board.width / g).ceil() as usize,
+                (b.board.height / g).ceil() as usize,
+            );
+            while let Some((i, j)) = queue.pop() {
+                cells.push((i, j));
+                if cells.len() > 6000 {
+                    break;
+                }
+                for (di, dj) in [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)] {
+                    let (a, bb) = (i as i32 + di, j as i32 + dj);
+                    if a < 0 || bb < 0 || a >= nx as i32 || bb >= ny as i32 {
+                        continue;
+                    }
+                    let key = (a as usize, bb as usize);
+                    if seen.contains(&key) {
+                        continue;
+                    }
+                    let (x, y) = ((a as f64 + 0.5) * g, (bb as f64 + 0.5) * g);
+                    if in_rings(&rings, x, y) {
+                        seen.insert(key);
+                        queue.push(key);
+                    }
+                }
+            }
+        }
+        let mut best: Option<(f64, f64, f64)> = None;
+        for (i, j) in cells {
+            let x = (i as f64 + 0.5) * g;
+            let y = (j as f64 + 0.5) * g;
+            if !in_rings(&opp, x, y) {
+                continue;
+            }
+            let mut d = f64::MAX;
+            for fp in &b.footprints {
+                for p in &fp.pads {
+                    if p.net == net {
+                        continue;
+                    }
+                    let (hx, hy) = half_of(p);
+                    d = d.min(((x - p.x).abs() - hx).max((y - p.y).abs() - hy).max(0.0));
+                }
+            }
+            for v in &b.vias {
+                if v.net == net {
+                    continue;
+                }
+                d = d.min(((x - v.x).powi(2) + (y - v.y).powi(2)).sqrt() - v.size / 2.0);
+            }
+            for t in &b.tracks {
+                if t.net == net {
+                    continue;
+                }
+                d = d.min(seg_point((t.x1, t.y1), (t.x2, t.y2), (x, y)) - t.width / 2.0);
+            }
+            if best.map_or(true, |(_, _, bd)| d > bd) {
+                best = Some((x, y, d));
+            }
+        }
+        let Some((x, y, d)) = best else { continue };
+        // A crowded island takes the small hole rather than none: 0.35 mm with
+        // a 0.2 mm drill still has an annulus the fab accepts.
+        let (use_size, use_drill) = if d >= size / 2.0 + 0.25 {
+            (size, b.board.via_drill)
+        } else if d >= 0.375 {
+            (0.35, 0.2)
+        } else {
+            continue;
+        };
+        if b.vias.iter().any(|v| (v.x - x).powi(2) + (v.y - y).powi(2) < 1.0) {
+            continue;
+        }
+        b.vias.push(crate::board::Via { x, y, size: use_size, drill: use_drill, net });
+        added += 1;
+    }
+    added
+}

@@ -62,6 +62,7 @@ fn usage() -> String {
         "  pcbk build <netlist.nl> -o <out.kicad_pcb> [--drc] [--json]",
         "  pcbk drc <file.kicad_pcb> [--json] [--clearance 0.15]
   pcbk check <file.kicad_pcb> [--json]       # every net one piece of copper
+  pcbk islands <file.kicad_pcb> [--json]     # copper pieces with nothing anchoring them
   pcbk routability <file.kicad_pcb> [--json] # can every pin leave its pad?",
         "  pcbk inspect <file.kicad_pcb> [--json]",
         "  pcbk parse <file.kicad_pcb>          # L0 syntax check only",
@@ -112,6 +113,7 @@ fn main() -> ExitCode {
         "build" => cmd_build(&args),
         "drc" => cmd_drc(&args),
         "check" => cmd_check(&args),
+        "islands" => cmd_islands(&args),
         "audit" => cmd_audit(&args),
         "routability" => cmd_routability(&args),
         "inspect" => cmd_inspect(&args),
@@ -236,6 +238,11 @@ fn cmd_import_ses(args: &[String]) -> ExitCode {
     }
     let pruned = 0;
     let stitched_gnd = stitch::gnd_vias(&mut placed);
+    // Whatever the pour kept but nothing anchors gets one hole down, so the
+    // copper is not floating even though it carries no pad.
+    stitch::refresh_copper(&mut placed);
+    let rescued = stitch::rescue_floating(&mut placed);
+    stitch::refresh_copper(&mut placed);
     let txt = board::to_kicad_pcb(&placed);
     if let Err(e) = write_out(&out, &txt) {
         eprintln!("import-ses: write {}: {}", out, e);
@@ -247,13 +254,14 @@ fn cmd_import_ses(args: &[String]) -> ExitCode {
         0
     };
     println!(
-        "  import    {} tracks (+{} bridged, -{} stubs), {} vias (+{} stitched, +{} gnd), {} fill polygons -> {}  ({:.1} ms)",
+        "  import    {} tracks (+{} bridged, -{} stubs), {} vias (+{} stitched, +{} gnd, +{} rescued), {} fill polygons -> {}  ({:.1} ms)",
         placed.tracks.len(),
         bridged,
         pruned,
         placed.vias.len(),
         stitched,
         stitched_gnd,
+        rescued,
         fill,
         out,
         t0.elapsed().as_secs_f64() * 1000.0
@@ -564,6 +572,66 @@ fn cmd_drc(args: &[String]) -> ExitCode {
     } else {
         ExitCode::from(1)
     }
+}
+
+fn cmd_islands(args: &[String]) -> ExitCode {
+    let Some(path) = args.get(1).filter(|a| !a.starts_with('-')) else {
+        eprintln!("islands: missing <file.kicad_pcb>");
+        return ExitCode::from(2);
+    };
+    let src = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("islands: cannot read {}: {}", path, e);
+            return ExitCode::FAILURE;
+        }
+    };
+    let b = match board::parse_board(&src) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("islands: parse failed: {}", e);
+            return ExitCode::FAILURE;
+        }
+    };
+    let r = connect::islands(&b);
+    if has_flag(args, "--json") {
+        let j = serde_json::json!({
+            "layers": r.per_layer.iter().map(|(l, n, a)| serde_json::json!({
+                "layer": crate::board::layer_name(*l), "pieces": n, "area_mm2": a,
+            })).collect::<Vec<_>>(),
+            "floating": r.floating.iter().map(|i| serde_json::json!({
+                "layer": crate::board::layer_name(i.layer),
+                "area_mm2": i.area, "x": i.x, "y": i.y,
+            })).collect::<Vec<_>>(),
+        });
+        println!("{}", serde_json::to_string_pretty(&j).unwrap());
+    } else {
+        println!("islands  {} copper layers", r.per_layer.len());
+        for (l, n, a) in &r.per_layer {
+            println!(
+                "  {:<8} {:>3} pieces  {:>8.1} mm²",
+                crate::board::layer_name(*l),
+                n,
+                a
+            );
+        }
+        if r.floating.is_empty() {
+            println!("RESULT: ANCHORED (every piece of copper touches a pad or via of its net)");
+        } else {
+            println!("  [floating] {} pieces have no pad or via of their net:", r.floating.len());
+            for i in r.floating.iter().take(20) {
+                println!(
+                    "      {:<8} {:>6.1} mm² at ({:.1}, {:.1})",
+                    crate::board::layer_name(i.layer),
+                    i.area,
+                    i.x,
+                    i.y
+                );
+            }
+            println!("RESULT: {} FLOATING", r.floating.len());
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 fn cmd_check(args: &[String]) -> ExitCode {
