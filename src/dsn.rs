@@ -317,8 +317,9 @@ pub fn export(b: &PlacedBoard, name: &str) -> String {
             o.push_str(&format!("    (padstack {}\n{}      (attach off)\n    )\n", nm, shapes));
         }
     }
+    let via_name = via_padstack(b.board.layers, b.board.via_size, b.board.via_drill);
     {
-        let name = via_padstack(b.board.layers, b.board.via_size, b.board.via_drill);
+        let name = via_name.clone();
         let d = (b.board.via_size * 1000.0).round() as i64;
         let mut shapes = String::new();
         for l in ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"] {
@@ -362,7 +363,7 @@ pub fn export(b: &PlacedBoard, name: &str) -> String {
             }
             o.push_str(&format!(" {}", p));
         }
-        o.push_str(")\n    )\n");
+        o.push_str(&format!(")\n      (via \"{}\")\n    )\n", via_name));
     }
     o.push_str("  )\n");
     o.push_str(")\n");

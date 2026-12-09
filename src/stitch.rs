@@ -242,6 +242,21 @@ pub fn close_heads(b: &mut PlacedBoard, clearance: f64) -> (usize, Vec<String>) 
 
 /// Is the point inside the union of these rings, counting overlaps twice
 /// (even-odd)?
+/// True when (x, y) lands on a pad of any net. A hole drilled through a pad —
+/// even one of the same net — is a stacked hole, not a stitch: the fab has to
+/// reject it, and the render reads as damage.
+fn in_pad(b: &PlacedBoard, x: f64, y: f64) -> bool {
+    for fp in &b.footprints {
+        for p in &fp.pads {
+            let (hx, hy) = half_of(p);
+            if (x - p.x).abs() <= hx + 0.12 && (y - p.y).abs() <= hy + 0.12 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub(crate) fn in_rings(rings: &[Vec<(f64, f64)>], x: f64, y: f64) -> bool {
     let mut c = false;
     for r in rings {
@@ -384,7 +399,7 @@ pub fn gnd_vias(b: &mut PlacedBoard) -> usize {
         while y < y1 - 0.2 {
             let mut x = x0 + 0.2;
             while x < x1 - 0.2 {
-                if in_rings(&front, x, y) && in_rings(&back, x, y) {
+                if in_rings(&front, x, y) && in_rings(&back, x, y) && !in_pad(b, x, y) {
                     let d = clearance_at(&discs, &segs, x, y);
                     if d >= 0.70 {
                         cands.push((x, y, d));
@@ -409,13 +424,18 @@ pub fn gnd_vias(b: &mut PlacedBoard) -> usize {
             // geometry does not allow the standard one.
             let std_size = b.board.via_size;
             let std_need = std_size / 2.0 + 0.55;
-            let (size, need) = if d >= std_need { (std_size, std_need) } else { (0.35, 0.70) };
+            let (size, need) = if d >= std_need { (std_size, std_need) } else { (0.50, 0.85) };
             if d < need {
                 continue;
             }
             // Holes of the same net are still two drill hits: the fab checks
             // wall-to-wall spacing regardless of net, so keep them apart.
-            if added.iter().any(|&(ax, ay, _)| ((x - ax).powi(2) + (y - ay).powi(2)).sqrt() < 1.2) {
+            // Drill spacing is a fab constraint, not a net one: the existing
+            // vias from the router count too, not just the ones added here.
+            let too_close = |ax: f64, ay: f64| ((x - ax).powi(2) + (y - ay).powi(2)).sqrt() < 1.2;
+            if added.iter().any(|&(ax, ay, _)| too_close(ax, ay))
+                || b.vias.iter().any(|v| too_close(v.x, v.y))
+            {
                 continue;
             }
             added.push((x, y, size));
@@ -446,11 +466,14 @@ pub fn gnd_vias(b: &mut PlacedBoard) -> usize {
         while y < y1 - 0.2 {
             let mut x = x0 + 0.2;
             while x < x1 - 0.2 {
-                if in_rings(&back, x, y) && in_rings(&front, x, y) {
+                if in_rings(&back, x, y) && in_rings(&front, x, y) && !in_pad(b, x, y) {
                     let d = clearance_at(&discs, &segs, x, y);
                     let near = added
                         .iter()
-                        .any(|&(ax, ay, _)| ((x - ax).powi(2) + (y - ay).powi(2)).sqrt() < 1.5);
+                        .any(|&(ax, ay, _)| ((x - ax).powi(2) + (y - ay).powi(2)).sqrt() < 1.5)
+                        || b.vias
+                            .iter()
+                            .any(|v| ((x - v.x).powi(2) + (y - v.y).powi(2)).sqrt() < 1.5);
                     if !near && best.map(|b| d > b.2).unwrap_or(true) {
                         best = Some((x, y, d));
                     }
@@ -464,7 +487,7 @@ pub fn gnd_vias(b: &mut PlacedBoard) -> usize {
             // geometry does not allow the standard one.
             let std_size = b.board.via_size;
             let std_need = std_size / 2.0 + 0.55;
-            let (size, need) = if d >= std_need { (std_size, std_need) } else { (0.35, 0.70) };
+            let (size, need) = if d >= std_need { (std_size, std_need) } else { (0.50, 0.85) };
             if d >= need && !added.iter().any(|&(ax, ay, _)| ((x - ax).powi(2) + (y - ay).powi(2)).sqrt() < 1.0) {
                 added.push((x, y, size));
             }
@@ -510,13 +533,17 @@ pub fn rescue_floating(b: &mut PlacedBoard) -> usize {
     let mut added = 0usize;
     let size = b.board.via_size;
     for islet in &report.floating {
-        let (rings, opp) = match islet.layer {
-            0 => (b.copper_top.clone(), b.copper_bottom.clone()),
-            3 => (b.copper_bottom.clone(), b.copper_top.clone()),
-            1 => (b.copper_inner[0].clone(), b.copper_inner[1].clone()),
-            _ => (b.copper_inner[1].clone(), b.copper_inner[0].clone()),
+        // Any other layer will do: the hole is plated through, so a piece on
+        // B.Cu is anchored by copper on In2 just as well as by F.Cu. On a
+        // four-layer board the opposite outer layer is often carved away
+        // exactly where the island sits.
+        let (rings, others) = match islet.layer {
+            0 => (b.copper_top.clone(), vec![b.copper_bottom.clone(), b.copper_inner[0].clone(), b.copper_inner[1].clone()]),
+            3 => (b.copper_bottom.clone(), vec![b.copper_top.clone(), b.copper_inner[0].clone(), b.copper_inner[1].clone()]),
+            1 => (b.copper_inner[0].clone(), vec![b.copper_top.clone(), b.copper_bottom.clone(), b.copper_inner[1].clone()]),
+            _ => (b.copper_inner[1].clone(), vec![b.copper_top.clone(), b.copper_bottom.clone(), b.copper_inner[0].clone()]),
         };
-        if rings.is_empty() || opp.is_empty() {
+        if rings.is_empty() || others.iter().all(|o| o.is_empty()) {
             continue;
         }
         let net = b.plane_net(islet.layer).unwrap_or(pour.net_index);
@@ -579,7 +606,7 @@ pub fn rescue_floating(b: &mut PlacedBoard) -> usize {
         for (i, j) in cells {
             let x = (i as f64 + 0.5) * g;
             let y = (j as f64 + 0.5) * g;
-            if !in_rings(&opp, x, y) {
+            if !others.iter().any(|o| in_rings(o, x, y)) || in_pad(b, x, y) {
                 continue;
             }
             let mut d = f64::MAX;
@@ -609,12 +636,12 @@ pub fn rescue_floating(b: &mut PlacedBoard) -> usize {
             }
         }
         let Some((x, y, d)) = best else { continue };
-        // A crowded island takes the small hole rather than none: 0.35 mm with
-        // a 0.2 mm drill still has an annulus the fab accepts.
+        // A crowded island takes the small hole rather than none: 0.5 mm with
+        // a 0.2 mm drill keeps a 0.15 mm annulus, which still plates.
         let (use_size, use_drill) = if d >= size / 2.0 + 0.25 {
             (size, b.board.via_drill)
-        } else if d >= 0.375 {
-            (0.35, 0.2)
+        } else if d >= 0.50 {
+            (0.50, 0.2)
         } else {
             continue;
         };

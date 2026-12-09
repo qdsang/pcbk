@@ -543,6 +543,9 @@ fn cmd_drc(args: &[String]) -> ExitCode {
     if let Some(c) = arg_value(args, "--clearance").and_then(|s| s.parse::<f64>().ok()) {
         rules.clearance = c;
     }
+    if let Some(g) = arg_value(args, "--hole-gap").and_then(|s| s.parse::<f64>().ok()) {
+        rules.hole_to_hole = g;
+    }
     let report = drc::run(&b, &rules);
 
     if has_flag(args, "--json") {
